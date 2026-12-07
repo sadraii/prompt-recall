@@ -40,6 +40,16 @@ function body(frame: RailFrame | undefined, id: string) {
   return frame?.rows.find(row => row.prompt?.id === id && stripTerminalSequences(row.text).endsWith("●"));
 }
 
+test("the rail stays hidden until the displayed history has three user prompts", () => {
+  const rail = createRail(theme, false);
+  const snapshot = at({}, 0);
+  for (const count of [0, 1, 2, 3, 2]) {
+    rail.update({ ...snapshot, prompts: prompts.slice(0, count) }, 10);
+    assert.equal(Boolean(rail.frame(10)), count === 3);
+    if (count < 3) assert.equal(rail.nextWake(10), undefined);
+  }
+});
+
 test("retreat from the live tail spins from three prompts back with smoothstep over 150 ms", () => {
   const view = {};
   const rail = createRail(theme, false);

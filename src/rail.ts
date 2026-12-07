@@ -29,6 +29,7 @@ const idleDelay = 1000;
 const fadeDuration = 240;
 const revealDuration = 150;
 const revealLookback = 3;
+const minimumPrompts = 3;
 const motionTime = 100;
 const frameInterval = 16;
 const settleDistance = 0.004;
@@ -160,13 +161,13 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     const wasHeld = held();
     snapshot = next;
     rect = railRect(next.rect);
-    if (next.following || next.prompts.length === 0) {
+    if (next.following || next.prompts.length < minimumPrompts) {
       hide();
       return;
     }
 
     const retreated = !changedView && previous?.following === true;
-    const moved = changedView || retreated || previous?.top !== next.top || previous?.prompts.length === 0;
+    const moved = changedView || retreated || previous?.top !== next.top || (previous?.prompts.length ?? 0) < minimumPrompts;
     if (!moved && idleAt === undefined) return;
     target = anchorIndex(next);
     if (moved) {
