@@ -1,5 +1,5 @@
-import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { mixColors, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { type Color, mixColors, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { PromptAnchor, TranscriptSnapshot } from "./transcript.ts";
 
 type Rect = TranscriptSnapshot["rect"];
@@ -29,10 +29,10 @@ const idleDelay = 1000;
 const fadeDuration = 240;
 const revealDuration = 150;
 const revealLookback = 3;
-const motionTime = 60;
+const motionTime = 100;
 const frameInterval = 16;
 const settleDistance = 0.004;
-const rowPitch = 2;
+const rowPitch = 4;
 const neighborCount = 3;
 const anchorFraction = 0.37;
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -45,7 +45,7 @@ interface Preview {
 
 function railRect(viewport: Rect): Rect | undefined {
   const width = Math.min(40, Math.floor(viewport.width * 0.4));
-  const height = Math.min(viewport.height, neighborCount * rowPitch * 2 + 1);
+  const height = Math.min(viewport.height, neighborCount * rowPitch * 2 + 3);
   if (width < 14 || height < 1) return undefined;
   return {
     x: viewport.x + viewport.width - width - 1,
@@ -68,6 +68,12 @@ function anchorIndex({ prompts, top, rect }: TranscriptSnapshot): number {
   const before = prompts[low - 1]!.row;
   const after = prompts[low]?.row;
   return low - 1 + (after === undefined ? 0 : (anchor - before) / (after - before));
+}
+
+function blend(from: Color, to: Color, amount: number): Color {
+  if (amount <= 0) return from;
+  if (amount >= 1) return to;
+  return mixColors(from, to, amount, "srgb");
 }
 
 function promptPreview(prompt: PromptAnchor): Preview {
@@ -194,13 +200,11 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (wasHeld && !held() && fadeAt === undefined && idleAt !== undefined && now >= idleAt) startFade(now);
   }
 
-  function style(text: string, fg: ThemeColor, bg: ThemeBg | undefined, bold: boolean, fade: number): string {
-    if (fade === 0) return theme.style(text, { fg, bg, bold });
-    const colors = theme.colors;
-    const surface = colors.customMessageBg;
+  function style(text: string, fg: Color, bg: Color | undefined, fade: number, bold = false): string {
+    const surface = theme.colors.customMessageBg;
     return theme.style(text, {
-      fg: mixColors(colors[fg], surface, fade),
-      bg: bg === undefined ? undefined : mixColors(colors[bg], surface, fade),
+      fg: blend(fg, surface, fade),
+      bg: bg === undefined ? undefined : blend(bg, surface, fade),
       bold,
     });
   }
@@ -219,38 +223,58 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (idleAt === undefined || !rect || !snapshot) return undefined;
     const fade = fadeAt === undefined ? 0 : (now - fadeAt) / fadeDuration;
     const { prompts } = snapshot;
+    const colors = theme.colors;
     const rows: RailRow[] = [];
     const right = rect.x + rect.width;
     const center = rect.y + Math.floor(rect.height / 2);
     const focus = Math.round(cursor);
     const offset = Math.round(cursor * rowPitch);
-    const narrowHeight = rect.height < rowPitch + 1;
-    const first = narrowHeight ? focus : Math.max(0, Math.ceil((rect.y - center + offset) / rowPitch));
-    const last = narrowHeight ? focus : Math.min(prompts.length - 1, Math.floor((rect.y + rect.height - 1 - center + offset) / rowPitch));
+    const single = rect.height < rowPitch + 1;
+    const padding = rect.height >= 3 ? 1 : 0;
+    const bottom = rect.y + rect.height - 1;
+    // Include clipped borders so a bubble enters or leaves one terminal row at a time.
+    const first = single ? focus : Math.max(0, Math.ceil((rect.y - padding - center + offset) / rowPitch));
+    const last = single ? focus : Math.min(prompts.length - 1, Math.floor((bottom + padding - center + offset) / rowPitch));
     let priorTime: Preview["time"];
     for (let i = first; i <= last; i++) {
       const prompt = prompts[i]!;
       const { line, time } = preview(prompt);
-      const y = narrowHeight ? center : center + i * rowPitch - offset;
-      if (i > first) {
+      const y = single ? center : center + i * rowPitch - offset;
+      const gapY = y - 2;
+      if (i > first && gapY >= rect.y && gapY <= bottom) {
         const dayChanged = time && priorTime && time.day !== priorTime.day;
         const label = dayChanged ? ` ${time.label} ┤` : "│";
         const width = visibleWidth(label);
-        const text = dayChanged ? style(label, "accent", "customMessageBg", false, fade)
-          : style(label, "borderMuted", undefined, false, fade);
-        rows.push({ x: right - width, y: y - 1, width, text });
+        const text = dayChanged ? style(label, colors.accent, colors.customMessageBg, fade)
+          : style(label, colors.borderMuted, undefined, fade);
+        rows.push({ x: right - width, y: gapY, width, text });
       }
       priorTime = time;
 
       const current = i === focus;
       const distance = Math.abs(i - cursor);
       const width = rect.width - Math.round(2 * (1 - Math.exp(-0.8 * distance * distance)));
-      const stamp = time ? ` ${time.stamp}` : "";
-      // Pi's truncation may emit a reset around the ellipsis; style only after it is removed.
-      const snippet = stripTerminalSequences(truncateToWidth(line, width - 3 - stamp.length, "…", true));
-      const text = style(` ${snippet}${stamp} ●`, current ? "accent" : distance < 1.5 ? "muted" : "dim",
-        current ? "selectedBg" : "customMessageBg", current, fade);
-      rows.push({ x: right - width, y, width, text, ...(fadeAt === undefined ? { prompt } : undefined) });
+      const emphasis = 1 - distance * distance;
+      const bg = blend(colors.customMessageBg, colors.selectedBg, emphasis);
+      const fg = blend(blend(colors.dim, colors.muted, 2.5 - distance), colors.accent, emphasis);
+      const border = blend(bg, colors.borderMuted, 0.7);
+      const hit = fadeAt === undefined ? { prompt } : {};
+      const x = right - width;
+      if (padding && y - 1 >= rect.y && y - 1 <= bottom) {
+        rows.push({ x, y: y - 1, width, text: style(`╭${"─".repeat(width - 2)}┤`, border, bg, fade), ...hit });
+      }
+      if (y >= rect.y && y <= bottom) {
+        const stamp = time ? ` ${time.stamp}` : "";
+        const inset = padding ? 4 : 3;
+        // Pi may emit a reset around the ellipsis; remove it before applying the panel style.
+        const snippet = stripTerminalSequences(truncateToWidth(line, width - inset - stamp.length, "…", true));
+        const edge = padding ? style("│", border, bg, fade) : "";
+        const text = edge + style(` ${snippet}${stamp} ●`, fg, bg, fade, current);
+        rows.push({ x, y, width, text, ...hit });
+      }
+      if (padding && y + 1 >= rect.y && y + 1 <= bottom) {
+        rows.push({ x, y: y + 1, width, text: style(`╰${"─".repeat(width - 2)}┤`, border, bg, fade), ...hit });
+      }
     }
     return { rect, rows };
   }

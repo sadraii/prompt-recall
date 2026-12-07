@@ -36,6 +36,10 @@ function focused(frame: RailFrame | undefined): string | undefined {
   return frame.rows.find(row => row.text.includes("\x1b[1m"))?.prompt?.id;
 }
 
+function body(frame: RailFrame | undefined, id: string) {
+  return frame?.rows.find(row => row.prompt?.id === id && stripTerminalSequences(row.text).endsWith("●"));
+}
+
 test("retreat from the live tail spins from three prompts back with smoothstep over 150 ms", () => {
   const view = {};
   const rail = createRail(theme, false);
@@ -52,6 +56,26 @@ test("retreat from the live tail spins from three prompts back with smoothstep o
   assert.equal(rail.nextWake(259), 260);
   assert.equal(focused(rail.frame(260)), "6");
   assert.equal(rail.nextWake(260), 1110);
+});
+
+test("the opening spin moves padded bubbles through intermediate rows without overlap", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  rail.update(at(view, 8, true), 0);
+  rail.update(at(view, 6), 10);
+  const rows: number[] = [];
+  for (const elapsed of [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 150]) {
+    const frame = rail.frame(10 + elapsed);
+    assert.ok(frame);
+    const marker = body(frame, "4");
+    assert.ok(marker);
+    rows.push(marker.y);
+    assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
+    assert.ok(frame.rows.every(row => row.y >= viewport.y && row.y < viewport.y + viewport.height));
+  }
+  assert.equal(rows[0]! - rows.at(-1)!, 12);
+  assert.ok(new Set(rows).size >= 7);
+  assert.ok(rows.slice(1).every((row, index) => rows[index]! - row >= 0 && rows[index]! - row <= 2));
 });
 
 test("retreat lookback clamps to the oldest prompt and following cancels it immediately", () => {
@@ -76,15 +100,15 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   rail.update(before, 0);
   const first = rail.frame(0);
   assert.equal(focused(first), "1");
-  const oldestPosition = first?.rows.find(row => row.prompt?.id === "4")?.y;
+  const oldestPosition = body(first, "3")?.y;
   assert.notEqual(oldestPosition, undefined);
 
   const after = at(view, 6);
   rail.update({ ...after, top: after.top + 70 }, 20);
   assert.equal(focused(rail.frame(20)), "1");
   const moving = rail.frame(80);
-  assert.equal(focused(moving), "5");
-  assert.ok(moving!.rows.find(row => row.prompt?.id === "4")!.y < oldestPosition!);
+  assert.equal(focused(moving), "4");
+  assert.ok(body(moving, "3")!.y < oldestPosition!);
   assert.equal(focused(rail.frame(500)), "7");
 });
 
@@ -182,23 +206,32 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   rail.update({ view, top: 100 - rect.height * 0.37, following: false, prompts: anchors, rect }, 0);
   const frame = rail.frame(0);
   assert.ok(frame);
-  assert.deepEqual(frame.rect, { x: 68, y: 11, width: 40, height: 13 });
+  assert.deepEqual(frame.rect, { x: 68, y: 10, width: 40, height: 15 });
   assert.equal(focused(frame), "current");
-  const current = frame.rows.find(row => row.prompt?.id === "current");
-  const old = frame.rows.find(row => row.prompt?.id === "old");
-  const live = frame.rows.find(row => row.prompt?.id === "live");
+  const current = body(frame, "current");
+  const old = body(frame, "old");
+  const live = body(frame, "live");
   assert.ok(current && old && live);
   assert.equal(current.y, 17);
   assert.ok(old.width < current.width);
   assert.match(stripTerminalSequences(old.text), /21:12 ●$/u);
-  assert.match(stripTerminalSequences(current.text), /^ task (?:👩🏽‍💻)+… *08:04 ●$/u);
+  assert.match(stripTerminalSequences(current.text), /^│ task (?:👩🏽‍💻)+… *08:04 ●$/u);
   assert.doesNotMatch(current.text, /\x1b\[(?:0m|2J)|\x1b\]52/u);
-  assert.match(stripTerminalSequences(live.text), /^ New live prompt +●$/u);
+  assert.match(stripTerminalSequences(live.text), /^│ New live prompt +●$/u);
+  const upper = frame.rows.find(row => row.y === current.y - 1);
+  const lower = frame.rows.find(row => row.y === current.y + 1);
+  assert.ok(upper && lower);
+  assert.match(stripTerminalSequences(upper.text), /^╭─+┤$/u);
+  assert.match(stripTerminalSequences(lower.text), /^╰─+┤$/u);
+  assert.equal(upper.prompt, current.prompt);
+  assert.equal(lower.prompt, current.prompt);
+  assert.match(upper.text, /\x1b\[48;2;62;50;35m/u);
+  assert.match(old.text, /\x1b\[48;2;39;43;51m/u);
   const divider = frame.rows.find(row => stripTerminalSequences(row.text).includes("WED 02 DEC"));
-  assert.equal(divider?.y, old.y + 1);
+  assert.equal(divider?.y, old.y + 2);
   assert.equal(divider?.prompt, undefined);
   const stem = frame.rows.find(row => stripTerminalSequences(row.text) === "│");
-  assert.equal(stem?.y, current.y + 1);
+  assert.equal(stem?.y, current.y + 2);
   assert.equal(stem?.width, 1);
   assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
   for (const row of frame.rows) {
