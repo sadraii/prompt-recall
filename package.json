@@ -26,6 +26,7 @@
     "test": "node --test test/*.test.ts"
   },
   "pi": {
+    "image": "https://raw.githubusercontent.com/sadraii/prompt-recall/main/assets/prompt-recall.png",
     "extensions": ["./src/index.ts"]
   }
 }

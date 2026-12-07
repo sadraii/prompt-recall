@@ -2,6 +2,8 @@
 
 Prompt Recall shows your earlier prompts as you scroll up in Pi's main fullscreen chat. It does not open a separate history view or change the active session branch.
 
+![Prompt Recall rail with the selected prompt highlighted](https://raw.githubusercontent.com/sadraii/prompt-recall/main/assets/prompt-recall.png)
+
 ## Install
 
 Install Prompt Recall from npm:
