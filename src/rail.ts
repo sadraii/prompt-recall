@@ -54,8 +54,8 @@ function railRect(viewport: Rect): Rect | undefined {
   };
 }
 
-function anchorIndex({ prompts, top, rect }: TranscriptSnapshot): number {
-  const anchor = top + rect.height * anchorFraction;
+function anchorIndex({ prompts, top, rect, selectedPrompt }: TranscriptSnapshot): number {
+  const anchor = selectedPrompt?.row ?? top + rect.height * anchorFraction;
   let low = 0;
   let high = prompts.length;
   while (low < high) {
@@ -162,10 +162,11 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
 
     const retreated = !changedView && previous?.following === true;
     const moved = changedView || retreated || previous?.top !== next.top || (previous?.prompts.length ?? 0) < minimumPrompts;
-    if (!moved && idleAt === undefined) return;
+    const jumped = next.selectedPrompt !== undefined && (moved || previous?.selectedPrompt?.row !== next.selectedPrompt.row);
+    if (!moved && !jumped && idleAt === undefined) return;
     target = anchorIndex(next);
-    if (moved) {
-      if (idleAt === undefined || reducedMotion) {
+    if (moved || jumped) {
+      if (jumped || idleAt === undefined || reducedMotion) {
         cursor = target;
         paintedOffset = undefined;
       } else if (fadeAt !== undefined) {

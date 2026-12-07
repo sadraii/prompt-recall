@@ -35,6 +35,7 @@ export interface TranscriptSnapshot {
 	readonly following: boolean;
 	readonly rect: Rect;
 	readonly prompts: readonly PromptAnchor[];
+	readonly selectedPrompt?: PromptAnchor;
 }
 
 export interface TranscriptAdapter {
@@ -315,6 +316,7 @@ export function mountTranscript(
 	let index: PromptIndex | undefined;
 	let snapshot: (TranscriptSnapshot & { readonly view: ScrollView }) | undefined;
 	let pending: { view: ScrollView; key: string | Component } | undefined;
+	let selection: { top: number; key: string | Component } | undefined;
 	let disposed = false;
 	let queued = false;
 
@@ -346,12 +348,17 @@ export function mountTranscript(
 			}
 			if (!following) prompts = next.prompts;
 		}
+		const top = box.clip.y - content.rect.y;
+		if (selection && (following || selection.top !== top)) selection = undefined;
+		const selectedPrompt = selection && index?.byKey.get(selection.key);
+		if (!selectedPrompt) selection = undefined;
 		return {
 			view,
-			top: box.clip.y - content.rect.y,
+			top,
 			following,
 			rect: box.clip,
 			prompts,
+			...(selectedPrompt && { selectedPrompt }),
 		};
 	};
 
@@ -363,7 +370,12 @@ export function mountTranscript(
 		snapshot = readSnapshot(request?.view);
 		if (request && snapshot?.view === request.view) {
 			const current = index?.byKey.get(request.key);
-			if (current) request.view.scrollTo(current.row, { disableFollow: true });
+			if (current) {
+				request.view.scrollTo(current.row, { disableFollow: true });
+				// Use the applied position even if Pi clamps a jump near the end.
+				selection = { top: request.view.scrollTop, key: request.key };
+				host.requestViewRender();
+			}
 		}
 		if (!snapshot || snapshot.following) index = undefined;
 		onFrame();

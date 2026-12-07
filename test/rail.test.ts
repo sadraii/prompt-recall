@@ -79,6 +79,22 @@ test("a jump from live opens at the scrolled-to prompt, and following hides the 
   assert.equal(rail.nextWake(25), 1025);
 });
 
+test("a clicked prompt stays magnified above a nearby prompt until scrolling resumes", () => {
+  const rail = createRail(theme, false);
+  const nearby = [prompts[0]!, prompts[1]!, { ...prompts[2]!, row: 103 }, prompts[3]!];
+  const snapshot = { ...at({}, 0), top: 100, prompts: nearby };
+  rail.update(snapshot, 0);
+  assert.equal(focused(rail.frame(0)), "2");
+
+  rail.update({ ...snapshot, selectedPrompt: nearby[1] }, 10);
+  assert.equal(focused(rail.frame(10)), "1");
+  assert.equal(focused(rail.frame(400)), "1");
+
+  rail.update({ ...snapshot, top: 104 }, 410);
+  for (const now of [426, 442, 458, 474, 650]) rail.frame(now);
+  assert.equal(focused(rail.frame(700)), "2");
+});
+
 test("ordinary scroll eases and preserves the fractional anchor between prompt rows", () => {
   const view = {};
   const rail = createRail(theme, false);

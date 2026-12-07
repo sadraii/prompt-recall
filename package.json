@@ -2,6 +2,7 @@
   "name": "pi-prompt-recall",
   "version": "0.1.0",
   "description": "See and jump to your previous prompts while scrolling Pi's fullscreen chat.",
+  "author": "Mostafa Sadraii",
   "type": "module",
   "license": "MIT",
   "repository": {

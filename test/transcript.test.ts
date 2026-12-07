@@ -251,6 +251,7 @@ test("ignores stale selections replaced by equal rendered text and resolves surv
 	adapter.jump(removed);
 	await render();
 	assert.equal((await render()).following, true);
+	assert.equal((await render()).selectedPrompt, undefined);
 	view.scrollTo(0, { disableFollow: true });
 	const rebuilt = await render();
 	assert.equal(rebuilt.prompts[0]?.id, "retained");
@@ -263,6 +264,8 @@ test("ignores stale selections replaced by equal rendered text and resolves surv
 	const jumped = await render();
 	assert.equal(jumped.top, 10);
 	assert.equal(jumped.following, false);
+	assert.equal(jumped.selectedPrompt, jumped.prompts[0]);
+	assert.equal((await render()).selectedPrompt, jumped.selectedPrompt);
 
 	populate("retained", 20, 0);
 	adapter.jump(jumped.prompts[0]!);
@@ -270,4 +273,7 @@ test("ignores stale selections replaced by equal rendered text and resolves surv
 	const clamped = await render();
 	assert.ok(clamped.top < clamped.prompts[0]!.row);
 	assert.equal(clamped.following, false);
+	assert.equal(clamped.selectedPrompt, clamped.prompts[0]);
+	view.scrollTo(clamped.top - 1, { disableFollow: true });
+	assert.equal((await render()).selectedPrompt, undefined);
 });
