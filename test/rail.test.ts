@@ -227,12 +227,6 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   assert.match(stripTerminalSequences(lower.text), /^╰─+┤$/u);
   assert.equal(upper.prompt, current.prompt);
   assert.equal(lower.prompt, current.prompt);
-  assert.match(upper.text, /\x1b\[48;2;62;50;35m/u);
-  for (const [row, corner] of [[upper, "╭"], [lower, "╰"]] as const) {
-    const beforeCorner = row.text.slice(0, row.text.indexOf(corner));
-    assert.doesNotMatch(beforeCorner, /\x1b\[48;/u);
-  }
-  assert.match(old.text, /\x1b\[48;2;39;43;51m/u);
   const divider = frame.rows.find(row => stripTerminalSequences(row.text).includes("WED 02 DEC"));
   assert.equal(divider?.y, old.y + 2);
   assert.equal(divider?.prompt, undefined);
@@ -244,6 +238,7 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
     assert.ok(row.x >= frame.rect.x);
     assert.equal(row.x + row.width, rect.x + rect.width - 1);
     assert.equal(visibleWidth(row.text), row.width);
+    assert.doesNotMatch(row.text, /\x1b\[(?:48;|4[0-7]m|10[0-7]m)/u);
   }
 });
 

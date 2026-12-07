@@ -204,13 +204,8 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (wasHeld && !held() && fadeAt === undefined && idleAt !== undefined && now >= idleAt) startFade(now);
   }
 
-  function style(text: string, fg: Color, bg: Color | undefined, fade: number, bold = false): string {
-    const surface = theme.colors.customMessageBg;
-    return theme.style(text, {
-      fg: blend(fg, surface, fade),
-      bg: bg === undefined ? undefined : blend(bg, surface, fade),
-      bold,
-    });
+  function style(text: string, fg: Color, fade: number, bold = false): string {
+    return theme.style(text, { fg: blend(fg, theme.colors.customMessageBg, fade), bold });
   }
 
   function preview(prompt: PromptAnchor): Preview {
@@ -259,8 +254,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
         const dayChanged = time && priorTime && time.day !== priorTime.day;
         const label = dayChanged ? ` ${time.label} ┤` : "│";
         const width = visibleWidth(label);
-        const text = dayChanged ? style(label, colors.accent, colors.customMessageBg, fade)
-          : style(label, colors.borderMuted, undefined, fade);
+        const text = style(label, dayChanged ? colors.accent : colors.borderMuted, fade);
         rows.push({ x: right - width, y: gapY, width, text });
       }
       priorTime = time;
@@ -269,13 +263,12 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
       const distance = Math.abs(i - displayed);
       const width = rect.width - Math.round(2 * (1 - Math.exp(-0.8 * distance * distance)));
       const emphasis = 1 - distance * distance;
-      const bg = blend(colors.customMessageBg, colors.selectedBg, emphasis);
       const fg = blend(blend(colors.dim, colors.muted, 2.5 - distance), colors.accent, emphasis);
-      const border = blend(bg, colors.borderMuted, 0.7);
+      const border = blend(colors.borderMuted, colors.accent, Math.max(0, emphasis) * 0.4);
       const hit = fadeAt === undefined ? { prompt } : {};
       const x = right - width;
       if (padding && y - 1 >= rect.y && y - 1 <= bottom) {
-        const text = style("╭", border, undefined, fade) + style(`${"─".repeat(width - 2)}┤`, border, bg, fade);
+        const text = style(`╭${"─".repeat(width - 2)}┤`, border, fade);
         rows.push({ x, y: y - 1, width, text, ...hit });
       }
       if (y >= rect.y && y <= bottom) {
@@ -283,12 +276,12 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
         const inset = padding ? 4 : 3;
         // Pi may emit a reset around the ellipsis; remove it before applying the panel style.
         const snippet = stripTerminalSequences(truncateToWidth(line, width - inset - stamp.length, "…", true));
-        const edge = padding ? style("│", border, bg, fade) : "";
-        const text = edge + style(` ${snippet}${stamp} ●`, fg, bg, fade, current);
+        const edge = padding ? style("│", border, fade) : "";
+        const text = edge + style(` ${snippet}${stamp} ●`, fg, fade, current);
         rows.push({ x, y, width, text, ...hit });
       }
       if (padding && y + 1 >= rect.y && y + 1 <= bottom) {
-        const text = style("╰", border, undefined, fade) + style(`${"─".repeat(width - 2)}┤`, border, bg, fade);
+        const text = style(`╰${"─".repeat(width - 2)}┤`, border, fade);
         rows.push({ x, y: y + 1, width, text, ...hit });
       }
     }
