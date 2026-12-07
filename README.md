@@ -2,15 +2,19 @@
 
 Prompt Recall shows your earlier prompts as you scroll up in Pi's main fullscreen chat. It does not open a separate history view or change the active session branch.
 
-From a `pi-playground` checkout next to this repository, load it for one session:
+## Install
+
+Install Prompt Recall from npm:
 
 ```sh
-./pi-test.sh --tui-mode fullscreen -e ../prompt-recall
+pi install npm:pi-prompt-recall
 ```
 
-For stock Pi 1.8.0, use `pi --tui-mode fullscreen -e /path/to/prompt-recall`. To keep it enabled, run `pi install /path/to/prompt-recall`. The interactive browser mock is at [`mock-design/index.html`](mock-design/index.html).
+Prompt Recall requires fullscreen mode, which is Pi's default. If you changed Pi to regular mode, start it with `pi --tui-mode fullscreen`.
 
-- Scroll up from the latest reply to reveal the rail. It highlights the prompt nearest the current scroll position immediately.
+## Use Prompt Recall
+
+- The rail appears when you scroll up from the latest reply and the chat history contains at least three of your prompts. It highlights the prompt nearest the current scroll position.
 - Prompt cards use the active Pi theme for text and borders, with no tinted background fill.
 - Click a prompt to jump to its message without sending anything or changing the draft. Keep scrolling over the rail to move the main transcript.
 - The rail fades after one second without scrolling unless the pointer is inside it. It hides when you return to the latest reply.
@@ -20,6 +24,12 @@ For stock Pi 1.8.0, use `pi --tui-mode fullscreen -e /path/to/prompt-recall`. To
 This version targets **Pi 1.8.0 in fullscreen mode**. It uses Pi's internal transcript layout to locate rendered prompt rows, so future Pi versions and extensions that replace the chat layout may not be compatible. Regular mode uses terminal scrollback and does not show the rail. Pi may limit mouse motion reports inside multiplexers such as tmux; hover requires those reports. The stock scrollbar does not accept clicks while a Pi overlay is visible; mouse-wheel and keyboard scrolling still work.
 
 ## Development
+
+From a `pi-playground` checkout next to this repository, load the local extension for one session:
+
+```sh
+./pi-test.sh --tui-mode fullscreen -e ../prompt-recall
+```
 
 ```sh
 npm ci --ignore-scripts
