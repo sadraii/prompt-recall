@@ -72,8 +72,11 @@ test("the opening spin moves padded bubbles through intermediate rows without ov
     rows.push(marker.y);
     assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
     assert.ok(frame.rows.every(row => row.y >= viewport.y && row.y < viewport.y + viewport.height));
+    const bodies = frame.rows.filter(row => row.prompt && stripTerminalSequences(row.text).endsWith("●"));
+    assert.equal(bodies.filter(row => row.width === frame.rect.width).length, 1);
+    assert.ok(bodies.every(row => row.width === frame.rect.width - (row.prompt?.id === focused(frame) ? 0 : 2)));
   }
-  assert.equal(rows[0]! - rows.at(-1)!, 12);
+  assert.equal(rows[0]! - rows.at(-1)!, 9);
   assert.ok(new Set(rows).size >= 7);
   assert.ok(rows.slice(1).every((row, index) => rows[index]! - row >= 0 && rows[index]! - row <= 2));
 });
@@ -108,8 +111,12 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   assert.equal(focused(rail.frame(20)), "1");
   const moving = rail.frame(80);
   assert.equal(body(moving, "3")!.y, oldestPosition! - 1);
+  assert.equal(body(moving, "1")?.width, first?.rect.width);
   assert.equal(body(rail.frame(81), "3")!.y, oldestPosition! - 1);
-  assert.equal(body(rail.frame(96), "3")!.y, oldestPosition! - 2);
+  const snapped = rail.frame(96);
+  assert.equal(body(snapped, "3")!.y, oldestPosition! - 2);
+  assert.equal(body(snapped, "1")?.width, first!.rect.width - 2);
+  assert.equal(body(snapped, "2")?.width, first?.rect.width);
   for (let now = 112; now < 500; now += 16) rail.frame(now);
   assert.equal(focused(rail.frame(500)), "7");
 });
@@ -137,12 +144,12 @@ test("idle starts at one second despite viewport updates; a new scroll reveals w
   assert.equal(rail.nextWake(1300), 2300);
 });
 
-test("pointer over an unpainted gap holds through the deadline and leaving starts a fade", () => {
+test("pointer over the unpainted gutter holds through the deadline and leaving starts a fade", () => {
   const rail = createRail(theme, false);
   rail.update(at({}, 4), 0);
   const initial = rail.frame(0);
   assert.ok(initial);
-  const gap = initial.rows.find(row => row.width === 1);
+  const gap = body(initial, "3");
   assert.ok(gap && gap.x > initial.rect.x);
   rail.point(initial.rect.x, gap.y, 50);
   assert.equal(focused(rail.frame(1400)), "4");
@@ -223,16 +230,12 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   const upper = frame.rows.find(row => row.y === current.y - 1);
   const lower = frame.rows.find(row => row.y === current.y + 1);
   assert.ok(upper && lower);
-  assert.match(stripTerminalSequences(upper.text), /^╭─+┤$/u);
+  assert.match(stripTerminalSequences(upper.text), /^╭─+ WED 02 DEC ┤$/u);
   assert.match(stripTerminalSequences(lower.text), /^╰─+┤$/u);
   assert.equal(upper.prompt, current.prompt);
   assert.equal(lower.prompt, current.prompt);
-  const divider = frame.rows.find(row => stripTerminalSequences(row.text).includes("WED 02 DEC"));
-  assert.equal(divider?.y, old.y + 2);
-  assert.equal(divider?.prompt, undefined);
-  const stem = frame.rows.find(row => stripTerminalSequences(row.text) === "│");
-  assert.equal(stem?.y, current.y + 2);
-  assert.equal(stem?.width, 1);
+  assert.equal(current.y - old.y, 3);
+  assert.equal(live.y - current.y, 3);
   assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
   for (const row of frame.rows) {
     assert.ok(row.x >= frame.rect.x);
@@ -240,6 +243,8 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
     assert.equal(visibleWidth(row.text), row.width);
     assert.doesNotMatch(row.text, /\x1b\[(?:48;|4[0-7]m|10[0-7]m)/u);
   }
+  rail.update({ view, top: 100 - rect.height * 0.37, following: false, prompts: anchors, rect: { ...rect, width: 35 } }, 10);
+  assert.ok(rail.frame(10)?.rows.some(row => /╭─+ 02 DEC ┤/u.test(stripTerminalSequences(row.text))));
 });
 
 test("narrow viewports stay clear and a single-row viewport still shows the focused prompt", () => {

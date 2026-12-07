@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Color, mixColors, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Color, mixColors, replaceControlCharacters, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import type { PromptAnchor, TranscriptSnapshot } from "./transcript.ts";
 
 type Rect = TranscriptSnapshot["rect"];
@@ -32,7 +32,7 @@ const revealLookback = 3;
 const motionTime = 100;
 const frameInterval = 16;
 const settleDistance = 0.004;
-const rowPitch = 4;
+const rowPitch = 3;
 const neighborCount = 3;
 const anchorFraction = 0.37;
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -244,31 +244,30 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     // Include clipped borders so a bubble enters or leaves one terminal row at a time.
     const first = single ? focus : Math.max(0, Math.ceil((rect.y - padding - center + offset) / rowPitch));
     const last = single ? focus : Math.min(prompts.length - 1, Math.floor((bottom + padding - center + offset) / rowPitch));
-    let priorTime: Preview["time"];
+    let priorTime = first > 0 ? preview(prompts[first - 1]!).time : undefined;
     for (let i = first; i <= last; i++) {
       const prompt = prompts[i]!;
       const { line, time } = preview(prompt);
       const y = single ? center : center + i * rowPitch - offset;
-      const gapY = y - 2;
-      if (i > first && gapY >= rect.y && gapY <= bottom) {
-        const dayChanged = time && priorTime && time.day !== priorTime.day;
-        const label = dayChanged ? ` ${time.label} ┤` : "│";
-        const width = visibleWidth(label);
-        const text = style(label, dayChanged ? colors.accent : colors.borderMuted, fade);
-        rows.push({ x: right - width, y: gapY, width, text });
-      }
+      const dayChanged = time && priorTime && time.day !== priorTime.day;
       priorTime = time;
 
       const current = i === focus;
       const distance = Math.abs(i - displayed);
-      const width = rect.width - Math.round(2 * (1 - Math.exp(-0.8 * distance * distance)));
+      const width = current ? rect.width : rect.width - 2;
       const emphasis = 1 - distance * distance;
       const fg = blend(blend(colors.dim, colors.muted, 2.5 - distance), colors.accent, emphasis);
       const border = blend(colors.borderMuted, colors.accent, Math.max(0, emphasis) * 0.4);
       const hit = fadeAt === undefined ? { prompt } : {};
       const x = right - width;
       if (padding && y - 1 >= rect.y && y - 1 <= bottom) {
-        const text = style(`╭${"─".repeat(width - 2)}┤`, border, fade);
+        let date = "";
+        if (dayChanged) {
+          const label = time.label.length + 5 <= width ? time.label : time.label.slice(time.label.indexOf(" ") + 1);
+          date = ` ${label} `;
+        }
+        const rule = style(`╭${"─".repeat(width - 2 - date.length)}`, border, fade);
+        const text = rule + (date ? style(date, colors.accent, fade) : "") + style("┤", border, fade);
         rows.push({ x, y: y - 1, width, text, ...hit });
       }
       if (y >= rect.y && y <= bottom) {
