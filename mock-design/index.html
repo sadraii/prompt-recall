@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompt Dock · Pi TUI studies</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f4f1e8; --ink: #241e18; --quiet: #655c50; --rule: #bdb3a4;
+  --mark: #a23f2c; --wash: #ebe3d4;
+  --chrome: #20242b; --terminal: #16191e; --edge: #383e48; --text: #e4e5e5;
+  --muted: #a5adb6; --prompt: #25374b; --tool: #20352e; --link: #a6c6ed;
+  --amber: #f0c482; --amber-ink: #291e10; --peach: #e6a98e; --green: #a8d5b9;
+  --mono: 'IBM Plex Mono', 'Cascadia Code', 'DejaVu Sans Mono', monospace;
+  --sans: 'IBM Plex Sans', 'Segoe UI', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #211d18; --ink: #f5eddf; --quiet: #c2b4a1; --rule: #615447; --mark: #f1a58d; --wash: #342a22; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; color: var(--ink); font: 16px/1.5 var(--sans);
+  background: radial-gradient(ellipse at 90% 0%, var(--wash), transparent 55%), var(--paper);
+}
+main { max-width: 1180px; margin: auto; padding: 30px clamp(14px, 4vw, 58px) 25px; }
+button { color: inherit; font: inherit; cursor: pointer; }
+button:disabled { opacity: .48; cursor: default; }
+button:focus-visible, .transcript:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.eyebrow { color: var(--mark); font: 700 11px/1.4 var(--mono); letter-spacing: .16em; text-transform: uppercase; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .57fr); align-items: end; gap: 28px; }
+h1 { font: 500 clamp(48px, 7vw, 87px)/.96 Georgia, serif; letter-spacing: -.072em; margin: 7px 0 0; }
+.hero p { color: var(--quiet); margin: 0 0 1px; max-width: 32ch; font-size: 16px; }
+.studies { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-block: 1px solid var(--rule); margin-top: 23px; }
+.study { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 8px 12px; border: 0; background: transparent; text-align: left; }
+.study + .study { border-left: 1px solid var(--rule); }
+.study:hover { background: var(--wash); }
+.study[aria-pressed='true'] { color: var(--mark); background: var(--wash); box-shadow: inset 0 -2px var(--mark); }
+.study span { font: 11px/1 var(--mono); }
+.study strong { font-weight: 650; }
+.study-note { min-height: 2.9em; display: flex; align-items: center; margin: 0; padding: 6px 1px; color: var(--quiet); font-size: 14px; }
+.terminal { overflow: hidden; border: 1px solid var(--edge); border-radius: 9px; color: var(--text); background: var(--terminal); box-shadow: 0 16px 35px #1b100d28; font: 12px/1.58 var(--mono); color-scheme: dark; }
+.topbar, .controls, .status { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 13px; }
+.topbar { background: var(--chrome); border-bottom: 1px solid var(--edge); min-height: 35px; }
+.pi { color: var(--peach); font-size: 15px; font-weight: 700; margin-right: 14px; }
+.session { color: var(--muted); }
+.mode { color: var(--amber); white-space: nowrap; font-size: 10px; letter-spacing: .08em; }
+.terminal[data-live='true'] .mode { color: var(--green); }
+.screen { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.transcript { position: relative; height: clamp(355px, 51vh, 480px); overflow: auto; overflow-anchor: none; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-color: #626e7a var(--terminal); }
+.turn { padding: 13px 14px 24px; min-height: 330px; }
+.turn:first-child { padding-top: 20px; }
+.prompt { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--prompt); padding: 10px 12px; border-left: 2px solid transparent; }
+.prompt[aria-current='true'] { border-left-color: var(--amber); }
+.reply { padding: 0 12px; }
+.reply p { margin: 12px 0; max-width: 77ch; }
+.reply strong { color: var(--text); }
+.reply code { color: var(--link); }
+.tool { background: var(--tool); color: var(--green); margin: 13px 0; padding: 7px 9px; max-width: 77ch; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+/* Keep the overlay in the scroll container so the wheel works on its buttons. */
+.hud-anchor { position: sticky; z-index: 1; top: 50%; height: 0; pointer-events: none; }
+.hud {
+  position: absolute; top: 0; right: 14px; translate: 0 -50%;
+  width: clamp(205px, 39cqi, 388px); height: 322px;
+  opacity: 1; transition: opacity 240ms ease; pointer-events: none;
+}
+.hud[inert] { opacity: 0; }
+.hud:not([inert]) { pointer-events: auto; }
+.hud[data-spinning] { transition-duration: 45ms; }
+.hud-label { position: absolute; right: 0; z-index: 2; }
+.hud-label { top: 1px; text-align: right; color: var(--muted); padding: 3px 8px; background: var(--terminal); font-size: 10px; letter-spacing: .1em; }
+.bubble {
+  position: absolute; right: 0; top: calc(50% + var(--y, 0px)); translate: 0 -50%;
+  display: flex; align-items: center; gap: 9px; padding: 0 11px; margin: 0;
+  width: var(--w, 100%); height: var(--h, 32px); opacity: var(--alpha, 0);
+  border: 1px solid #77839188; color: var(--text); background: #29303bed;
+  border-radius: 24px 24px 5px 24px; box-shadow: 0 4px 15px #07090d60;
+  font-size: var(--size, 12px); font-weight: 500; text-align: left; pointer-events: auto;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.bubble[aria-current='true'] { color: var(--amber-ink); background: var(--amber); border-color: var(--amber); font-weight: 700; }
+.bubble:hover { border-color: var(--amber); }
+.bubble[aria-hidden='true'], .hud[inert] .bubble { pointer-events: none; }
+.bubble .index { flex: none; opacity: .78; font-size: 10px; }
+.bubble .line { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.stamp, .daybreak { display: none; }
+[data-design='cells'] .bubble {
+  border-radius: 0; background: #202630; box-shadow: 4px 4px #0a0d10a0; font-size: 12px;
+}
+[data-design='cells'] .bubble[aria-current='true'] { background: #333021; color: var(--amber); border-left: 3px solid var(--amber); }
+[data-design='days'] .hud { width: clamp(185px, 38cqi, 340px); height: 296px; border-right: 1px solid #7e6a55; }
+[data-design='days'] .bubble { border-right: 0; border-radius: 4px 0 0 4px; box-shadow: 0 3px 12px #07090d65; background: #272b33; }
+[data-design='days'] .bubble::after { content: ''; position: absolute; right: 0; top: 50%; translate: 50% -50%; width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px var(--terminal); pointer-events: none; }
+[data-design='days'] .bubble[aria-current='true'] { background: #3e3223; color: var(--amber); border-color: #9a764b; }
+[data-design='days'] .index { display: none; }
+[data-design='days'] .stamp { display: inline; order: 1; flex: none; margin-left: auto; font-size: 10px; opacity: .78; }
+[data-design='days'] .daybreak { display: block; position: absolute; z-index: 1; right: -1px; top: calc(50% + var(--y)); translate: 0 -50%; color: var(--amber); background: var(--terminal); padding: 0 0 0 6px; font-size: 10px; opacity: var(--alpha); line-height: 12px; }
+.controls button { background: var(--chrome); border: 1px solid var(--edge); border-radius: 4px; color: var(--text); padding: 3px 8px; font-size: 11px; }
+.controls button:not(:disabled):hover { border-color: var(--amber); }
+.controls { border-top: 1px solid var(--edge); min-height: 37px; }
+.control-group { display: flex; gap: 5px; }
+.position { color: var(--muted); font-size: 11px; }
+.composer { margin: 0 13px; padding: 4px 3px; border-block: 1px solid #635a74; color: var(--muted); }
+.cursor { color: var(--peach); }
+.status { color: var(--muted); font-size: 11px; padding-block: 5px; }
+.caption { color: var(--quiet); margin: 11px 1px 0; font-size: 13px; }
+@container (max-width: 520px) {
+  .hud { right: 9px; }
+  [data-design='days'] .hud { width: clamp(164px, 52cqi, 235px); }
+  [data-design='days'] .bubble { gap: 4px; padding-inline: 5px; }
+  .turn { padding-inline: 8px; }
+  .reply { padding-inline: 5px; }
+}
+@media (max-width: 600px) {
+  main { padding-top: 19px; }
+  .hero { grid-template-columns: 1fr; gap: 10px; }
+  .hero p { max-width: none; }
+  .studies { margin-top: 15px; }
+  .study { gap: 4px; padding-inline: 5px; font-size: 12px; }
+  .position { max-width: 13ch; line-height: 1.2; text-align: right; }
+}
+@media (prefers-reduced-motion: reduce) { .hud, .bubble { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <div><div class="eyebrow">Pi TUI · Interaction study 01</div><h1>Prompt Dock</h1></div>
+    <p>Find your part of a long chat. Scroll back and your prompts appear on the right, with the nearest one in focus.</p>
+  </header>
+  <div class="studies" role="group" aria-label="Mockup design">
+    <button class="study" type="button" data-design="float" aria-pressed="false"><span>01</span><strong>Floating Dock</strong></button>
+    <button class="study" type="button" data-design="cells" aria-pressed="false"><span>02</span><strong>Terminal Dock</strong></button>
+    <button class="study" type="button" data-design="days" aria-pressed="true"><span>03</span><strong>Day Rail</strong></button>
+  </div>
+  <p class="study-note" id="study-note">Timestamps and a day break mark your place. The rail floats over the chat without changing its width.</p>
+  <section class="terminal" data-design="days" data-live="false" aria-label="Pi terminal mockup">
+    <header class="topbar"><div><span class="pi">pi</span><span class="session">docs-search / session</span></div><span class="mode">HISTORY</span></header>
+    <div class="screen">
+      <div class="transcript" tabindex="0" role="region" aria-label="Scrollable sample transcript">
+        <div class="hud-anchor">
+          <nav class="hud" aria-label="Your prompts" inert>
+            <div class="hud-label">YOUR PROMPTS</div>
+            <div class="daybreak" aria-hidden="true">WED 02 DEC</div>
+          </nav>
+        </div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="control-group" role="group" aria-label="History navigation">
+        <button type="button" id="older">↑ Older</button><button type="button" id="newer">↓ Newer</button><button type="button" id="live">Live ↓</button>
+      </div>
+      <span class="position" aria-live="off"></span>
+    </div>
+    <div class="composer" aria-hidden="true"><span class="cursor">▌</span></div>
+    <footer class="status"><span>~/work/docs-search</span><span>claude-sonnet · medium</span></footer>
+  </section>
+  <p class="caption">Choose <strong>Live</strong>, then scroll up inside the chat to try the opening spin. The rail fades after one second unless the pointer is inside it. Select a prompt to jump to it.</p>
+</main>
+<script>
+const turns = [
+  ['20:46', 'Map how docs search works today.',
+    '<p>The command walks the docs directory and builds an in-memory index before it runs the query. It starts over each time you run it.</p><pre class="tool">$ rg --files docs\ndocs/getting-started.md\ndocs/configuration.md\ndocs/reference/commands.md</pre><p>The flow is <code>scan → parse → index → query</code>. The query itself does not touch the filesystem.</p><p>I would measure those first three steps separately before changing the code.</p>'],
+  ['21:04', 'What makes the first search slow?',
+    '<p>Most of the startup time goes to opening files and parsing Markdown. We pay that cost for every query, even if the files have not changed.</p><p>Each file gets tokenized into headings and body text. Front matter is parsed even when the query only uses body terms.</p><p>A saved index would let the next process skip unchanged files. It would not make the very first scan faster.</p>'],
+  ['21:26', 'Can you measure it on this repo?',
+    '<p>I measured the stages separately in a sample checkout. The numbers below are mock data for this demo.</p><pre class="tool">scan   47 ms\nparse  312 ms\nquery    8 ms</pre><p>Parsing accounts for most elapsed time. Changing query syntax would not address that cost.</p>'],
+  ['22:12', 'Leave a note for tomorrow.',
+    '<p><strong>Handoff</strong></p><p>Pick up with the cost of parsing Markdown. The index is built again on every search. Keep the existing query and output format.</p><p>Next decision: where the index lives and how it detects changed files. Check what a rename does before designing invalidation.</p><p>No patch yet. The baseline separates parsing from search so the next change can be measured directly.</p>'],
+  ['08:04', 'Pick up from last night.\nKeep the index local to this checkout. Do not add a background service.',
+    '<p>Use a file inside the repository’s local cache directory. The search reads it on startup and checks for changed paths before it runs the query.</p><pre class="tool">Read   src/search/index.ts\nRead   src/search/scan.ts</pre><p><strong>On a warm run:</strong> reuse the entries for files that did not change. Parse changed files, remove missing paths, and write the updated index.</p><p>On a cold run, the command still works as it does today. Nothing runs between searches.</p>'],
+  ['08:19', 'What happens when I rename a file?',
+    '<p>Search sees a missing path and a new path. It removes the old entry and indexes the new path on the next run. That is enough to stop results from pointing to the old filename.</p><p>For example, <code>docs/setup.md</code> can become <code>docs/install.md</code> without leaving two hits for the same content.</p><p>There is no need to match renames by file content.</p>'],
+  ['08:43', 'Skip generated files and caches.',
+    '<p>Use the same file list for both a fresh index and an update. That keeps generated files out of the results regardless of which path the command takes.</p><pre class="tool">Keep:  docs/**/*.md\nSkip:  docs/generated/**</pre><p>When a path becomes excluded, treat it like a missing file and remove its old index entry.</p>'],
+  ['09:02', 'Show me the smallest patch.',
+    '<p>Keep the scanner and query API. Add index loading and saving around the existing build step, and update entries from the scanner’s file list.</p><p>The only new data is the per-file version and the index format version. Leave background work and manual invalidation out of this change.</p><p>Check the cold path, one edited file, and a rename.</p>'],
+  ['09:18', 'Write the handoff for review.',
+    '<p><strong>Review focus</strong></p><p>The search keeps an index local to the checkout. It still runs as one command, with no new service. Warm searches skip unchanged files.</p><pre class="tool">Review cases: cold start, edited file, rename, excluded path</pre><p>Check that the output is identical between a newly built and an up-to-date index. Benchmark a warm query separately from the initial scan.</p>']
+];
+const notes = {
+  float: 'The macOS-style take. Nearby prompts grow; distant ones shrink and fade.',
+  cells: 'The terminal-first take. Fixed-size text; width, padding, and color do the magnification.',
+  days: 'Timestamps and a day break mark your place. The rail floats over the chat without changing its width.'
+};
+const terminal = document.querySelector('.terminal');
+const transcript = document.querySelector('.transcript');
+const hud = document.querySelector('.hud');
+const daybreak = document.querySelector('.daybreak');
+const older = document.querySelector('#older');
+const newer = document.querySelector('#newer');
+const live = document.querySelector('#live');
+const mode = document.querySelector('.mode');
+const position = document.querySelector('.position');
+const studies = [...document.querySelectorAll('.study')];
+const prompts = [];
+const bubbles = [];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const idleDelay = 1000;
+const motionTime = 60;
+const revealDuration = 150;
+const revealLookback = 3;
+let idleTimer = 0;
+let targetCursor = 0;
+let displayCursor = 0;
+let lastFrame = 0;
+let current = -1;
+let frame = 0;
+let reveal;
+for (const [i, [time, message, response]] of turns.entries()) {
+  const turn = document.createElement('article');
+  turn.className = 'turn';
+  const prompt = document.createElement('p');
+  prompt.className = 'prompt';
+  prompt.textContent = message;
+  const reply = document.createElement('div');
+  reply.className = 'reply';
+  reply.innerHTML = response;
+  turn.append(prompt, reply);
+  transcript.append(turn);
+  prompts.push(prompt);
+
+  const bubble = document.createElement('button');
+  bubble.type = 'button';
+  bubble.className = 'bubble';
+  const firstLine = message.split('\n', 1)[0];
+  bubble.setAttribute('aria-label', `Jump to prompt ${i + 1}: ${firstLine}`);
+  for (const [name, value] of [['index', String(i + 1).padStart(2, '0')], ['stamp', time], ['line', firstLine]]) {
+    const span = document.createElement('span');
+    span.className = name;
+    span.textContent = value;
+    bubble.append(span);
+  }
+  bubble.addEventListener('click', () => jump(i));
+  hud.append(bubble);
+  bubbles.push(bubble);
+}
+
+function promptTop(i) { return prompts[i].offsetTop; }
+function jump(i) {
+  transcript.scrollTop = promptTop(i) - transcript.clientHeight * .37;
+  onScroll();
+}
+function bottom() { return transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <= 2; }
+function curve(distance, pitch, spread) {
+  return Math.sign(distance) * (pitch * Math.abs(distance) + spread * (1 - Math.exp(-2 * Math.abs(distance))));
+}
+function anchorIndex() {
+  const anchor = transcript.scrollTop + transcript.clientHeight * .37;
+  const after = prompts.findIndex((_, i) => promptTop(i) > anchor);
+  if (after === -1) return turns.length - 1;
+  if (after === 0) return 0;
+  const before = promptTop(after - 1);
+  return after - 1 + (anchor - before) / (promptTop(after) - before);
+}
+function updatePosition(atEnd) {
+  terminal.dataset.live = String(atEnd);
+  mode.textContent = atEnd ? 'LIVE' : 'HISTORY';
+  live.disabled = atEnd;
+  if (atEnd) {
+    if (current >= 0) prompts[current].removeAttribute('aria-current');
+    position.textContent = 'Latest reply';
+    older.disabled = false;
+    newer.disabled = true;
+    return;
+  }
+
+  const next = Math.round(targetCursor);
+  if (next !== current) {
+    if (current >= 0) prompts[current].removeAttribute('aria-current');
+    current = next;
+  }
+  prompts[current].setAttribute('aria-current', 'true');
+  older.disabled = current === 0;
+  newer.disabled = current === turns.length - 1;
+  const day = current < 4 ? 'Tue 01 Dec' : 'Wed 02 Dec';
+  position.textContent = `${current + 1} / ${turns.length} · ${day} ${turns[current][0]}`;
+}
+
+function renderRail(cursor) {
+  const focused = Math.round(cursor);
+
+  const design = terminal.dataset.design;
+  const dayRail = design === 'days';
+  const pitch = dayRail ? 34 : 36;
+  const spread = dayRail ? 4 : 11;
+  for (const [i, bubble] of bubbles.entries()) {
+    const distance = i - cursor;
+    const delta = Math.abs(distance);
+    const alpha = Math.max(0, Math.min(1, ((dayRail ? 3.3 : 3.55) - delta) / 2.7));
+    const visible = alpha >= .15;
+    const weight = Math.exp(-.8 * delta * delta);
+    const baseWidth = dayRail ? 96 : design === 'cells' ? 69 : 66;
+    const width = baseWidth + (100 - baseWidth) * weight;
+    const y = curve(distance, pitch, spread) + (dayRail ? (i < 4 ? -1 : 1) * 8 : 0);
+    bubble.setAttribute('aria-current', String(i === focused));
+    bubble.setAttribute('aria-hidden', String(!visible));
+    bubble.tabIndex = visible ? 0 : -1;
+    bubble.style.setProperty('--y', `${y}px`);
+    bubble.style.setProperty('--w', `${width}%`);
+    bubble.style.setProperty('--h', `${dayRail ? 30 + 2 * weight : 24 + 20 * weight}px`);
+    bubble.style.setProperty('--size', `${dayRail ? 12 : 11 + (design === 'float' ? 3 : 1) * weight}px`);
+    bubble.style.setProperty('--alpha', alpha);
+  }
+  const split = 3.5 - cursor;
+  daybreak.style.setProperty('--y', `${curve(split, pitch, spread)}px`);
+  daybreak.style.setProperty('--alpha', Math.max(0, Math.min(1, 2.8 - Math.abs(split))));
+}
+function animateRail(now) {
+  frame = 0;
+  if (reveal) {
+    reveal.start ??= now;
+    const progress = reducedMotion.matches ? 1 : Math.min(1, (now - reveal.start) / revealDuration);
+    const eased = progress * progress * (3 - 2 * progress);
+    displayCursor = reveal.from + (targetCursor - reveal.from) * eased;
+    renderRail(displayCursor);
+    if (progress < 1) frame = requestAnimationFrame(animateRail);
+    else endReveal();
+    return;
+  }
+  const elapsed = lastFrame ? now - lastFrame : 16;
+  const remaining = targetCursor - displayCursor;
+  if (reducedMotion.matches || Math.abs(remaining) < .004) {
+    displayCursor = targetCursor;
+    lastFrame = 0;
+  } else {
+    displayCursor += remaining * (1 - Math.exp(-elapsed / motionTime));
+    lastFrame = now;
+    frame = requestAnimationFrame(animateRail);
+  }
+  renderRail(displayCursor);
+}
+
+function endReveal() {
+  reveal = undefined;
+  delete hud.dataset.spinning;
+}
+
+function hideRail() {
+  clearTimeout(idleTimer);
+  idleTimer = 0;
+  if (hud.contains(document.activeElement)) transcript.focus({ preventScroll: true });
+  hud.inert = true;
+  if (reveal) endReveal();
+  cancelAnimationFrame(frame);
+  frame = 0;
+  lastFrame = 0;
+}
+
+function onScroll() {
+  const wasLive = terminal.dataset.live === 'true';
+  const atEnd = bottom();
+  if (!atEnd) targetCursor = anchorIndex();
+  updatePosition(atEnd);
+  if (atEnd) {
+    hideRail();
+    return;
+  }
+  if (hud.inert || reducedMotion.matches) {
+    displayCursor = targetCursor;
+    if (wasLive && current > 0 && !reducedMotion.matches) {
+      const from = Math.max(0, current - revealLookback);
+      displayCursor = from;
+      reveal = { from };
+      hud.dataset.spinning = '';
+      frame = requestAnimationFrame(animateRail);
+    }
+    renderRail(displayCursor);
+    hud.inert = false;
+  } else if (!frame) {
+    frame = requestAnimationFrame(animateRail);
+  }
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = 0;
+    if (!hud.matches(':hover')) hideRail();
+  }, idleDelay);
+}
+
+hud.addEventListener('pointerleave', () => {
+  if (!idleTimer && !hud.inert) hideRail();
+});
+transcript.addEventListener('scroll', onScroll);
+new ResizeObserver(() => {
+  if (terminal.dataset.live === 'true') transcript.scrollTop = transcript.scrollHeight;
+  const atEnd = bottom();
+  if (!atEnd) targetCursor = anchorIndex();
+  updatePosition(atEnd);
+  if (atEnd) hideRail();
+  else if (!hud.inert && !frame) frame = requestAnimationFrame(animateRail);
+}).observe(transcript);
+older.addEventListener('click', () => jump(bottom() ? turns.length - 1 : Math.max(0, current - 1)));
+newer.addEventListener('click', () => jump(Math.min(current + 1, turns.length - 1)));
+live.addEventListener('click', () => {
+  transcript.scrollTop = transcript.scrollHeight;
+  transcript.focus({ preventScroll: true });
+  onScroll();
+});
+for (const study of studies) {
+  study.addEventListener('click', () => {
+    if (terminal.dataset.design === study.dataset.design) {
+      onScroll();
+      return;
+    }
+    const design = study.dataset.design;
+    terminal.dataset.design = design;
+    document.querySelector('#study-note').textContent = notes[design];
+    for (const button of studies) button.setAttribute('aria-pressed', String(button === study));
+    if (!hud.inert) renderRail(displayCursor);
+    onScroll();
+  });
+}
+
+jump(4);
+</script>
+</body>
+</html>
