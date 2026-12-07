@@ -105,6 +105,35 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   assert.equal(focused(rail.frame(500)), "7");
 });
 
+test("scrolling toward older prompts keeps focus until the painted offset changes", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  rail.update(at(view, 6), 0);
+  const initial = rail.frame(0);
+  const next = at(view, 5);
+  const older = { ...next, top: next.top + 30 };
+  rail.update(older, 20);
+
+  const before = rail.frame(132);
+  const card = body(before, "6");
+  assert.ok(before && card);
+  assert.equal(card.y, body(initial, "6")!.y + 1);
+  assert.equal(focused(before), "6");
+  rail.point(before.rect.x, card.y, 146);
+
+  const after = rail.frame(147);
+  assert.equal(body(after, "6")?.y, card.y);
+  assert.equal(focused(after), "6");
+  assert.equal(body(after, "6")?.width, card.width);
+  assert.notEqual(body(after, "6")?.text, card.text);
+
+  rail.update({ ...older, rect: { ...viewport, height: 1 } }, 148);
+  const compact = rail.frame(148);
+  assert.ok(compact);
+  assert.equal(compact.rows.length, 1);
+  assert.equal(focused(compact), "6");
+});
+
 test("idle starts at one second despite viewport updates; scrolling reveals the rail immediately", () => {
   const view = {};
   const rail = createRail(theme, false);
@@ -126,6 +155,25 @@ test("idle starts at one second despite viewport updates; scrolling reveals the 
   rail.update(at(view, 7), 1300);
   assert.equal(focused(rail.frame(1300)), "7");
   assert.equal(rail.nextWake(1300), 2300);
+});
+
+test("a large scroll during a visible fade resumes from the last painted position", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  rail.update(at(view, 7), 0);
+  rail.frame(0);
+  rail.update(at(view, 0), 10);
+
+  const fading = rail.frame(1120);
+  const card = fading?.rows.find(row => stripTerminalSequences(row.text).includes("Prompt 7 "));
+  assert.ok(card);
+  assert.equal(card.prompt, undefined);
+
+  rail.update(at(view, 8), 1130);
+  const revealed = rail.frame(1130);
+  assert.equal(focused(revealed), "7");
+  assert.equal(body(revealed, "7")?.y, card.y);
+  assert.equal(body(rail.frame(1162), "7")?.y, card.y - 1);
 });
 
 test("pointer over the unpainted gutter holds through the deadline and leaving starts a fade", () => {
@@ -226,6 +274,21 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   }
   rail.update({ view, top: 100 - rect.height * 0.37, following: false, prompts: anchors, rect: { ...rect, width: 35 } }, 10);
   assert.ok(rail.frame(10)?.rows.some(row => /╭─+ 02 DEC ┤/u.test(stripTerminalSequences(row.text))));
+});
+
+test("previews show the first visible nonblank line and no later text", () => {
+  const rail = createRail(theme, true);
+  const snapshot = at({}, 1);
+  const anchors = [
+    { ...prompts[0]!, text: " \t\r\n  \u2028 " },
+    { ...prompts[1]!, text: "\r\n  \u2028\x1b[1m\x1b[0m\u2029  Find my prompt  \r\nIgnore this line" },
+    { ...prompts[2]!, text: "Starts on the first line\nIgnore this too" },
+  ];
+  rail.update({ ...snapshot, prompts: anchors }, 0);
+  const frame = rail.frame(0);
+  assert.match(stripTerminalSequences(body(frame, "0")!.text), /^│ +●$/u);
+  assert.match(stripTerminalSequences(body(frame, "1")!.text), /^│ Find my prompt +●$/u);
+  assert.match(stripTerminalSequences(body(frame, "2")!.text), /^│ Starts on the first line +●$/u);
 });
 
 test("narrow viewports stay clear and a single-row viewport still shows the focused prompt", () => {

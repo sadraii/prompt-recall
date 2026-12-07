@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { initTheme, SkillInvocationMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
-import { Container, ProcessTerminal, ScrollView, Spacer, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
-import { mountTranscript } from "../src/transcript.ts";
+import { Container, ProcessTerminal, ScrollView, Spacer, Text, type TUI, TuiAltScreen, TuiMainScreen, VStack } from "@earendil-works/pi-tui";
+import { createLivePromptTracker, mountTranscript, type TranscriptAdapter } from "../src/transcript.ts";
 
 class MemoryTerminal extends ProcessTerminal {
 	override get columns() { return 24; }
@@ -14,19 +14,39 @@ class MemoryTerminal extends ProcessTerminal {
 	override showCursor() {}
 }
 
-function openTranscript(t: TestContext) {
+function makeLayout() {
 	initTheme("dark");
 	const chat = new Container();
 	const document = new Container();
-	document.addChild(new Spacer(2));
+	const header = new Container();
+	header.addChild(new Spacer(2));
+	document.addChild(header);
+	document.addChild(new Container());
 	document.addChild(chat);
 	const view = new ScrollView(document, { primary: true, follow: "end", scrollbar: "always" });
-	const tui = new TuiAltScreen(new MemoryTerminal());
-	tui.setLayoutRoot(new VStack([
+	const root = new VStack([
 		{ component: view, basis: 0, grow: 1 },
 		new Spacer(1),
-	]));
-	const adapter = mountTranscript(tui, () => {}, () => {});
+	]);
+	return { chat, document, root, view };
+}
+
+async function render(tui: TuiAltScreen, adapter: TranscriptAdapter, afterPaint?: () => void) {
+	tui.renderNow();
+	afterPaint?.();
+	await Promise.resolve();
+	const snapshot = adapter.snapshot();
+	assert.ok(snapshot);
+	return snapshot;
+}
+
+function openTranscript(t: TestContext) {
+	const { chat, document, root, view } = makeLayout();
+	const tui = new TuiAltScreen(new MemoryTerminal());
+	tui.addChild(document);
+	tui.setLayoutRoot(root);
+	const tracker = createLivePromptTracker(tui);
+	const adapter = mountTranscript(tui, () => {}, () => {}, tracker);
 	assert.ok(adapter);
 	tui.start();
 	t.after(() => {
@@ -36,49 +56,186 @@ function openTranscript(t: TestContext) {
 	return {
 		adapter,
 		chat,
-		async render() {
-			tui.renderNow();
-			await Promise.resolve();
-			const snapshot = adapter.snapshot();
-			assert.ok(snapshot);
-			return snapshot;
-		},
+		tracker,
+		view,
+		render: (afterPaint?: () => void) => render(tui, adapter, afterPaint),
 	};
 }
 
 test("uses rendered offsets and records a split skill invocation only once", async (t) => {
-	const { adapter, chat, render } = openTranscript(t);
+	const { chat, render, tracker, view } = openTranscript(t);
 	const restoredAt = "2025-01-15T10:30:00.000Z";
 	const liveAt = "2025-01-15T10:35:00.000Z";
 	const text = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz";
 	const first = new UserMessageComponent(text, undefined, 1, [], "saved", restoredAt);
-	const skill = new SkillInvocationMessageComponent({
+	const block = {
 		name: "lookup",
 		location: "/skills/lookup/SKILL.md",
 		content: "Instructions not entered by the user.",
 		userMessage: text,
-	});
+	};
+	const skill = new SkillInvocationMessageComponent(block);
 	const args = new UserMessageComponent(text);
 	chat.addChild(first);
+	tracker.begin(`<skill name="${block.name}" location="${block.location}">\n${block.content}\n</skill>\n\n${text}`, liveAt);
 	chat.addChild(new Spacer(1));
 	chat.addChild(skill);
 	chat.addChild(new Spacer(1));
 	chat.addChild(args);
-	adapter.recordPrompt(liveAt);
+	chat.addChild(new Spacer(1));
+	chat.addChild(new Text("Status", 0, 0));
+	tracker.end();
 	chat.addChild(new Spacer(1));
 	chat.addChild(new UserMessageComponent(text));
 
+	view.scrollTo(0, { disableFollow: true });
 	const { prompts } = await render();
 	const skillRow = 2 + first.render(23).length + 1;
 	assert.deepEqual(prompts, [
 		{ row: 2, text, id: "saved", timestamp: restoredAt },
 		{ row: skillRow, text: `/skill:lookup ${text}`, timestamp: liveAt },
-		{ row: skillRow + skill.render(23).length + args.render(23).length + 2, text },
+		{ row: skillRow + skill.render(23).length + args.render(23).length + 4, text },
 	]);
 });
 
+test("binds only the new native prompt between matching boundaries", async (t) => {
+	const { chat, render, tracker, view } = openTranscript(t);
+	const text = "Same prompt";
+	const liveAt = "2025-01-15T10:35:00.000Z";
+	chat.addChild(new UserMessageComponent(text));
+	tracker.begin(text, "2025-01-15T10:31:00.000Z");
+	chat.addChild(new Spacer(1));
+	chat.addChild(new UserMessageComponent("Unrelated prompt"));
+	tracker.end();
+	tracker.begin(text, liveAt);
+	chat.addChild(new Spacer(1));
+	chat.addChild(new UserMessageComponent(text));
+	chat.addChild(new Text("Status", 0, 0));
+	view.scrollTo(0, { disableFollow: true });
+	assert.equal((await render()).prompts.at(-1)?.timestamp, undefined);
+	tracker.end();
+	const { prompts } = await render();
+	assert.deepEqual(prompts.map(({ text, timestamp }) => [text, timestamp]), [
+		[text, undefined],
+		["Unrelated prompt", undefined],
+		[text, liveAt],
+	]);
+});
+
+test("keeps live timestamps across regular mode and a fresh fullscreen mount", async (t) => {
+	const { chat, document, root, view } = makeLayout();
+	const terminal = new MemoryTerminal();
+	const regular = new TuiMainScreen(terminal);
+	const first = new TuiAltScreen(terminal);
+	const next = new TuiAltScreen(terminal);
+	let renderer: TUI = first;
+	const facade = new Proxy({} as TUI, {
+		get(_target, key) {
+			const value: unknown = Reflect.get(renderer, key);
+			return typeof value === "function" ? value.bind(renderer) : value;
+		},
+		has(_target, key) {
+			return key in renderer;
+		},
+	});
+	const tracker = createLivePromptTracker(facade);
+	const firstAt = "2025-01-15T10:35:00.000Z";
+	const regularAt = "2025-01-15T10:36:00.000Z";
+
+	first.addChild(document);
+	first.setLayoutRoot(root);
+	const oldAdapter = mountTranscript(facade, () => {}, () => {}, tracker);
+	assert.ok(oldAdapter);
+	tracker.begin("Fullscreen prompt", firstAt);
+	chat.addChild(new UserMessageComponent("Fullscreen prompt"));
+	tracker.end();
+	oldAdapter.dispose();
+	first.clear();
+	first.setLayoutRoot(undefined);
+
+	renderer = regular;
+	regular.addChild(document);
+	tracker.begin("Regular prompt", regularAt);
+	chat.addChild(new UserMessageComponent("Regular prompt"));
+	tracker.end();
+	regular.clear();
+
+	renderer = next;
+	next.addChild(document);
+	next.setLayoutRoot(root);
+	const adapter = mountTranscript(facade, () => {}, () => {}, tracker);
+	assert.ok(adapter);
+	next.start();
+	t.after(() => {
+		adapter.dispose();
+		next.stop({ preserveScreen: true });
+	});
+	view.scrollTo(0, { disableFollow: true });
+	const { prompts } = await render(next, adapter);
+	assert.deepEqual(prompts.map(({ text, timestamp }) => [text, timestamp]), [
+		["Fullscreen prompt", firstAt],
+		["Regular prompt", regularAt],
+	]);
+});
+
+test("rejects an unsupported fullscreen document without changing the root", (t) => {
+	const { document } = makeLayout();
+	const tui = new TuiAltScreen(new MemoryTerminal());
+	const setLayoutRoot = t.mock.method(tui, "setLayoutRoot");
+	const incomplete = new Container();
+	const tracker = createLivePromptTracker(tui);
+	for (const [mounted, content] of [
+		[document, new Spacer(1)],
+		[incomplete, incomplete],
+		[document, makeLayout().document],
+	] as const) {
+		tui.clear();
+		tui.addChild(mounted);
+		const root = new VStack([new ScrollView(content, { primary: true })]);
+		tui.setLayoutRoot(root);
+		setLayoutRoot.mock.resetCalls();
+		assert.equal(mountTranscript(tui, () => {}, () => {}, tracker), undefined);
+		assert.equal(setLayoutRoot.mock.callCount(), 0);
+	}
+});
+
+test("does not access the prompt index at the live tail and rebuilds it on leaving", async (t) => {
+	const { chat, render, view } = openTranscript(t);
+	let cache: unknown;
+	let cacheReads = 0;
+	Object.defineProperty(chat, "childLines", {
+		get() {
+			cacheReads++;
+			return cache;
+		},
+		set(value: unknown) { cache = value; },
+	});
+	const frame = () => render(() => { cacheReads = 0; });
+	chat.addChild(new UserMessageComponent("First"));
+	chat.addChild(new Spacer(16));
+	const tail = await frame();
+	assert.equal(tail.following, true);
+	assert.deepEqual(tail.prompts, []);
+	assert.equal(cacheReads, 0);
+
+	view.scrollTo(0, { disableFollow: true });
+	assert.deepEqual((await frame()).prompts.map(({ text }) => text), ["First"]);
+	assert.ok(cacheReads > 0);
+
+	view.scrollToEnd();
+	assert.equal((await frame()).prompts, tail.prompts);
+	assert.equal(cacheReads, 0);
+	chat.addChild(new UserMessageComponent("Second"));
+	assert.equal((await frame()).prompts, tail.prompts);
+	assert.equal(cacheReads, 0);
+
+	view.scrollTo(0, { disableFollow: true });
+	assert.deepEqual((await frame()).prompts.map(({ text }) => text), ["First", "Second"]);
+	assert.ok(cacheReads > 0);
+});
+
 test("ignores stale selections replaced by equal rendered text and resolves surviving IDs after layout", async (t) => {
-	const { adapter, chat, render } = openTranscript(t);
+	const { adapter, chat, render, view } = openTranscript(t);
 	function populate(id: string, before: number, after: number) {
 		chat.clear();
 		chat.addChild(new Spacer(before));
@@ -87,11 +244,17 @@ test("ignores stale selections replaced by equal rendered text and resolves surv
 	}
 
 	populate("removed", 20, 10);
+	view.scrollTo(0, { disableFollow: true });
 	const removed = (await render()).prompts[0]!;
+	view.scrollToEnd();
 	populate("retained", 20, 10);
 	adapter.jump(removed);
+	await render();
+	assert.equal((await render()).following, true);
+	view.scrollTo(0, { disableFollow: true });
 	const rebuilt = await render();
 	assert.equal(rebuilt.prompts[0]?.id, "retained");
+	view.scrollToEnd();
 	assert.equal((await render()).following, true);
 
 	populate("retained", 8, 20);

@@ -1,4 +1,9 @@
-import { SkillInvocationMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import {
+	type ParsedSkillBlock,
+	parseSkillBlock,
+	SkillInvocationMessageComponent,
+	UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	Container,
@@ -36,11 +41,20 @@ export interface TranscriptAdapter {
 	snapshot(): TranscriptSnapshot | undefined;
 	isMounted(): boolean;
 	hasFocusedOverlay(): boolean;
-	recordPrompt(timestamp: string): void;
 	requestPaint(): void;
 	jump(prompt: PromptAnchor): void;
 	dispose(): void;
 }
+
+const liveMetadata = Symbol();
+
+export interface LivePromptTracker {
+	begin(text: string, timestamp: string): void;
+	end(): void;
+	readonly [liveMetadata]: LiveMetadata;
+}
+
+const emptyPrompts: readonly PromptAnchor[] = [];
 
 // Pi 1.8 fullscreen layout and render-cache internals. The extension TUI is a
 // forwarding proxy, so use its guarded methods rather than capturing a renderer.
@@ -89,6 +103,7 @@ interface PromptIndex {
 interface LiveMetadata {
 	readonly keys: WeakMap<PromptAnchor, Component>;
 	readonly timestamps: WeakMap<Component, string>;
+	onTimestamp?: (component: Component) => void;
 }
 
 function hasFullscreenLayout(tui: TUI): tui is FullscreenTUI {
@@ -109,8 +124,17 @@ function findScrollBox(box: LayoutBox, view: ScrollView): LayoutBox | undefined 
 	return undefined;
 }
 
-function isPlainContainer(component: Component): component is Container {
+function isPlainContainer(component: Component | undefined): component is Container {
 	return component instanceof Container && Object.getPrototypeOf(component) === Container.prototype;
+}
+
+interface TranscriptDocument extends Container {
+	readonly children: [Component, Component, Container, ...Component[]];
+}
+
+function isTranscriptDocument(document: Component | undefined): document is TranscriptDocument {
+	// Pi mounts the same document (header, resources, chat) in both renderers.
+	return isPlainContainer(document) && isPlainContainer(document.children[2]);
 }
 
 function readChildLines(container: Container, width: number): ChildLines | undefined {
@@ -135,15 +159,16 @@ function userText(component: UserMessageComponent): string | undefined {
 	return "text" in native && typeof native.text === "string" ? native.text : undefined;
 }
 
-function readSkill(component: SkillInvocationMessageComponent): { name: string; args?: string } | undefined {
+function readSkill(component: SkillInvocationMessageComponent): ParsedSkillBlock | undefined {
 	const native: object = component;
 	const block = "skillBlock" in native ? native.skillBlock : undefined;
-	if (typeof block !== "object" || block === null || !("name" in block) || typeof block.name !== "string") {
+	if (typeof block !== "object" || block === null || !("name" in block) || typeof block.name !== "string"
+		|| !("location" in block) || typeof block.location !== "string"
+		|| !("content" in block) || typeof block.content !== "string"
+		|| ("userMessage" in block && block.userMessage !== undefined && typeof block.userMessage !== "string")) {
 		return undefined;
 	}
-	return "userMessage" in block && typeof block.userMessage === "string"
-		? { name: block.name, args: block.userMessage }
-		: { name: block.name };
+	return block as ParsedSkillBlock;
 }
 
 function matchesSkillArgument(
@@ -156,20 +181,59 @@ function matchesSkillArgument(
 		&& userText(user) === args && readMetadata(user).id === id;
 }
 
-function lastNativePrompt(container: Container): SkillInvocationMessageComponent | UserMessageComponent | undefined {
-	const children = container.children;
-	const last = children.at(-1);
-	if (!last) return undefined;
-	if (last instanceof SkillInvocationMessageComponent) return last;
-	if (last instanceof UserMessageComponent) {
-		const skill = children.at(-3);
-		if (skill instanceof SkillInvocationMessageComponent
-			&& matchesSkillArgument(readSkill(skill)?.args, children.at(-2), last, readMetadata(skill).id)) {
-			return skill;
-		}
-		return last;
+export function createLivePromptTracker(tui: TUI): LivePromptTracker {
+	const live: LiveMetadata = { keys: new WeakMap(), timestamps: new WeakMap() };
+	let pending: {
+		children: readonly Component[];
+		start: number;
+		previous: Component | undefined;
+		text: string;
+		timestamp: string;
+	} | undefined;
+
+	function getChatChildren(): readonly Component[] | undefined {
+		const document = tui.children[0];
+		return isTranscriptDocument(document) ? document.children[2].children : undefined;
 	}
-	return isPlainContainer(last) ? lastNativePrompt(last) : undefined;
+
+	return {
+		[liveMetadata]: live,
+		begin(text, timestamp) {
+			const children = text ? getChatChildren() : undefined;
+			pending = children
+				? { children, start: children.length, previous: children.at(-1), text, timestamp }
+				: undefined;
+		},
+		end() {
+			const boundary = pending;
+			pending = undefined;
+			if (!boundary) return;
+			const { children, start, previous, text, timestamp } = boundary;
+			if (getChatChildren() !== children || (start > 0 && children[start - 1] !== previous)) return;
+
+			// Pi appends the user component after extension message_start handlers.
+			// Earlier message_end handlers can append non-user output after it.
+			for (let i = start; i < children.length; i++) {
+				const component = children[i]!;
+				if (!(component instanceof UserMessageComponent || component instanceof SkillInvocationMessageComponent)) continue;
+				if (readMetadata(component).id !== undefined || live.timestamps.has(component)) return;
+				const expected = parseSkillBlock(text);
+				if (component instanceof UserMessageComponent) {
+					if (expected || userText(component) !== text) return;
+				} else {
+					const actual = readSkill(component);
+					if (!expected || !actual || expected.name !== actual.name || expected.location !== actual.location
+						|| expected.content !== actual.content || expected.userMessage !== actual.userMessage
+						|| (expected.userMessage && !matchesSkillArgument(expected.userMessage, children[i + 1], children[i + 2], undefined))) {
+						return;
+					}
+				}
+				live.timestamps.set(component, timestamp);
+				live.onTimestamp?.(component);
+				return;
+			}
+		},
+	};
 }
 
 function hasCurrentSources(index: PromptIndex): boolean {
@@ -202,11 +266,11 @@ function collectPrompts(
 			const skill = readSkill(component);
 			if (!skill) continue;
 			text = `/skill:${skill.name}`;
-			if (skill.args) {
-				text += ` ${skill.args}`;
+			if (skill.userMessage) {
+				text += ` ${skill.userMessage}`;
 				metadata = readMetadata(component);
 				// Pi renders one invocation as a skill block, a spacer, and its user arguments.
-				if (matchesSkillArgument(skill.args, output.children[i + 1], output.children[i + 2], metadata.id)) {
+				if (matchesSkillArgument(skill.userMessage, output.children[i + 1], output.children[i + 2], metadata.id)) {
 					row += output.parts[i + 1]!.length + output.parts[i + 2]!.length;
 					i += 2;
 				}
@@ -234,6 +298,7 @@ export function mountTranscript(
 	tui: TUI,
 	onFrame: () => void,
 	onPointer: (event: TuiMouseEvent) => void,
+	tracker: LivePromptTracker,
 ): TranscriptAdapter | undefined {
 	if (!hasFullscreenLayout(tui)) return undefined;
 	const host = tui;
@@ -244,10 +309,9 @@ export function mountTranscript(
 	const transcript = original.children.find(
 		(component): component is ScrollView => component instanceof ScrollView && component.primary,
 	);
-	const document = transcript?.children[0];
-	const mountedDocument = document && isPlainContainer(document) ? document : undefined;
-	const promptOnMount = mountedDocument && lastNativePrompt(mountedDocument);
-	const live: LiveMetadata = { keys: new WeakMap(), timestamps: new WeakMap() };
+	const document = host.children[0];
+	if (!transcript || transcript.children[0] !== document || !isTranscriptDocument(document)) return undefined;
+	const live = tracker[liveMetadata];
 	let index: PromptIndex | undefined;
 	let snapshot: (TranscriptSnapshot & { readonly view: ScrollView }) | undefined;
 	let pending: { view: ScrollView; key: string | Component } | undefined;
@@ -258,45 +322,50 @@ export function mountTranscript(
 		return !disposed && host.mode === "fullscreen" && host.getMountedRoots()[0] === wrapper;
 	}
 
-	function readSnapshot(): typeof snapshot {
+	const readSnapshot = (jumpView: ScrollView | undefined): typeof snapshot => {
 		const layout = host.currentLayout;
-		const view = layout?.primaryScrollView;
-		if (layout?.root?.component !== wrapper || !(view instanceof ScrollView)) return undefined;
+		const view = transcript;
+		if (layout?.root?.component !== wrapper || layout.primaryScrollView !== view) return undefined;
 		const box = findScrollBox(layout.root, view);
 		const content = box?.children[0];
 		const lines = box?.scrollContentLines;
-		if (!box || !content || !Array.isArray(lines) || !isPlainContainer(content.component)) return undefined;
-		const document = content.component;
-		const width = content.rect.width;
-		// A parent Container can reuse its output when a nested chat rebuild has identical
-		// rendered text. Check the plain subtree's render-cache identities as well as lines.
-		let next = index;
-		if (next?.lines !== lines || next.width !== width || !next.sources.has(document) || !hasCurrentSources(next)) {
-			const output = readChildLines(document, width);
-			if (output?.lines !== lines) return undefined;
-			next = { lines, width, sources: new Map(), prompts: [], byKey: new Map() };
-			collectPrompts(document, output, 0, next, live);
-			index = next;
+		if (!box || !content || content.component !== document || !Array.isArray(lines)) return undefined;
+		const following = view.isFollowingEnd;
+		let prompts = emptyPrompts;
+		if (!following || jumpView === view) {
+			const width = content.rect.width;
+			// A parent Container can reuse its output when a nested chat rebuild has identical
+			// rendered text. Check the plain subtree's render-cache identities as well as lines.
+			let next = index;
+			if (next?.lines !== lines || next.width !== width || !next.sources.has(document) || !hasCurrentSources(next)) {
+				const output = readChildLines(document, width);
+				if (output?.lines !== lines) return undefined;
+				next = { lines, width, sources: new Map(), prompts: [], byKey: new Map() };
+				collectPrompts(document, output, 0, next, live);
+				index = next;
+			}
+			if (!following) prompts = next.prompts;
 		}
 		return {
 			view,
 			top: box.clip.y - content.rect.y,
-			following: view.isFollowingEnd,
+			following,
 			rect: box.clip,
-			prompts: next.prompts,
+			prompts,
 		};
-	}
+	};
 
 	function commitFrame(): void {
 		queued = false;
 		if (!isMounted()) return;
-		snapshot = readSnapshot();
 		const request = pending;
 		pending = undefined;
+		snapshot = readSnapshot(request?.view);
 		if (request && snapshot?.view === request.view) {
 			const current = index?.byKey.get(request.key);
 			if (current) request.view.scrollTo(current.row, { disableFollow: true });
 		}
+		if (!snapshot || snapshot.following) index = undefined;
 		onFrame();
 	}
 
@@ -323,26 +392,21 @@ export function mountTranscript(
 		},
 	}]);
 
+	function invalidateTimestamp(component: Component): void {
+		if (index?.byKey.has(component)) {
+			index = undefined;
+			if (isMounted()) host.requestViewRender();
+		}
+	}
+
 	host.setLayoutRoot(wrapper);
+	live.onTimestamp = invalidateTimestamp;
 	return {
 		snapshot: () => isMounted() ? snapshot : undefined,
 		isMounted,
 		hasFocusedOverlay: () => isMounted() && host.isOverlayFocused(),
 		requestPaint() {
 			if (isMounted()) host.requestViewRender();
-		},
-		recordPrompt(timestamp) {
-			if (!isMounted() || !mountedDocument) return;
-			// Pi has appended to the plain chat tree by the public user message_end event,
-			// even if the new user component has not been painted yet.
-			const component = lastNativePrompt(mountedDocument);
-			if (!component || component === promptOnMount || readMetadata(component).id !== undefined
-				|| live.timestamps.has(component)) return;
-			live.timestamps.set(component, timestamp);
-			if (index?.byKey.has(component)) {
-				index = undefined;
-				host.requestViewRender();
-			}
 		},
 		jump(prompt) {
 			const key = prompt.id ?? live.keys.get(prompt);
@@ -356,6 +420,7 @@ export function mountTranscript(
 			index = undefined;
 			snapshot = undefined;
 			pending = undefined;
+			if (live.onTimestamp === invalidateTimestamp) live.onTimestamp = undefined;
 			if (restore) host.setLayoutRoot(original);
 		},
 	};

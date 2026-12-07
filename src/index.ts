@@ -1,50 +1,88 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import type { Component, OverlayHandle, OverlayOptions, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { createRail, type RailFrame, type RailRow } from "./rail.ts";
-import { mountTranscript, type PromptAnchor, type TranscriptAdapter, type TranscriptSnapshot } from "./transcript.ts";
+import { statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type ExtensionAPI, type ExtensionUIContext, getAgentDir, type Theme } from "@earendil-works/pi-coding-agent";
+import type { Component, TUI, TuiMouseEvent } from "@earendil-works/pi-tui";
+import { createRailOverlays } from "./overlay.ts";
+import { createRail } from "./rail.ts";
+import { createLivePromptTracker, type LivePromptTracker, mountTranscript, type TranscriptAdapter, type TranscriptSnapshot } from "./transcript.ts";
 
 const widget = "prompt-recall";
 
 export default function promptRecall(pi: ExtensionAPI): void {
   let active: RecallWidget | undefined;
+  let statusTimer: NodeJS.Timeout | undefined;
+  const disabledPath = join(getAgentDir(), "prompt-recall.disabled");
+
+  function showToggleStatus(ui: ExtensionUIContext, text: string): void {
+    // Pi notifications are in the transcript and can be out of view while scrolled back.
+    clearTimeout(statusTimer);
+    ui.setStatus(widget, text);
+    statusTimer = setTimeout(() => ui.setStatus(widget, undefined), 2500);
+    statusTimer.unref();
+  }
+
+  pi.registerCommand(widget, {
+    description: "Enable or disable Prompt Recall for this Pi profile",
+    handler: async (_args, ctx) => {
+      let enabled: boolean;
+      try {
+        enabled = statSync(disabledPath, { throwIfNoEntry: false }) !== undefined;
+        if (enabled) unlinkSync(disabledPath);
+        else writeFileSync(disabledPath, "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (ctx.mode === "tui") showToggleStatus(ctx.ui, "Could not save the Prompt Recall setting.");
+        ctx.ui.notify(`Could not save the Prompt Recall setting: ${error}`, "error");
+        return;
+      }
+      active?.setEnabled(enabled);
+      const text = `Prompt Recall ${enabled ? "enabled" : "disabled"}.`;
+      if (ctx.mode === "tui") showToggleStatus(ctx.ui, text);
+      else ctx.ui.notify(text, "info");
+    },
+  });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    let enabled = false;
+    try {
+      enabled = statSync(disabledPath, { throwIfNoEntry: false }) === undefined;
+    } catch (error) {
+      ctx.ui.notify(`Could not read the Prompt Recall setting: ${error}`, "error");
+    }
     ctx.ui.setWidget(widget, (tui, theme) => {
-      active = attach(tui, theme, () => {
+      active = attach(tui, theme, enabled, () => {
         ctx.ui.notify("Prompt Recall could not attach to this fullscreen layout. Use Pi 1.8.0 without another transcript layout extension.", "warning");
       });
       return active;
     });
   });
-  pi.on("message_end", ({ message }) => {
+  pi.on("message_start", ({ message }) => {
     if (!active || message.role !== "user") return;
-    const hasText = typeof message.content === "string"
-      ? message.content.length > 0
-      : message.content.some(block => block.type === "text" && block.text.length > 0);
-    if (hasText) active.recordPrompt(new Date(message.timestamp).toISOString());
+    const text = typeof message.content === "string" ? message.content
+      : message.content.filter(block => block.type === "text").map(block => block.text).join("");
+    if (text) active.livePrompts.begin(text, new Date(message.timestamp).toISOString());
+  });
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "user") active?.livePrompts.end();
   });
   pi.on("session_shutdown", (_event, ctx) => {
-    if (ctx.mode === "tui") ctx.ui.setWidget(widget, undefined);
+    clearTimeout(statusTimer);
+    if (ctx.mode === "tui") {
+      ctx.ui.setStatus(widget, undefined);
+      ctx.ui.setWidget(widget, undefined);
+    }
     active = undefined;
   });
 }
 
 interface RecallWidget extends Component {
-  recordPrompt(timestamp: string): void;
+  readonly livePrompts: LivePromptTracker;
+  setEnabled(enabled: boolean): void;
   dispose(): void;
 }
 
-interface OverlaySlot {
-  row: RailRow;
-  visible: boolean;
-  lines: readonly string[];
-  options: OverlayOptions;
-  handle: OverlayHandle;
-}
-
-function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget {
+function attach(tui: TUI, theme: Theme, enabled: boolean, onUnsupported: () => void): RecallWidget {
   const rail = createRail(theme, process.env.PROMPT_RECALL_REDUCED_MOTION === "1");
-  const slots: OverlaySlot[] = [];
+  const livePrompts = createLivePromptTracker(tui);
   let adapter: TranscriptAdapter | undefined;
   let snapshot: TranscriptSnapshot | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -55,9 +93,15 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
   let pointerChanged = false;
   let suppressed = false;
   let repaint = false;
+  const overlays = createRailOverlays(tui, () => {
+    if (adapter?.isMounted()) return true;
+    // A competing layout can replace our root with no widget or timer left to wake us.
+    queue();
+    return false;
+  }, pointer, prompt => adapter?.jump(prompt));
 
   function queue(): void {
-    if (queued || disposed) return;
+    if (queued || disposed || !enabled) return;
     queued = true;
     queueMicrotask(() => {
       queued = false;
@@ -72,6 +116,7 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
   }
 
   function sync(): void {
+    if (!enabled) return;
     if (tui.mode !== "fullscreen") {
       attempted = false;
       detach();
@@ -80,7 +125,7 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
     if (adapter && !adapter.isMounted()) detach();
     if (!adapter && !attempted) {
       attempted = true;
-      adapter = mountTranscript(tui, queue, pointer);
+      adapter = mountTranscript(tui, queue, pointer, livePrompts);
       if (!adapter) onUnsupported();
     }
     if (!adapter) return;
@@ -93,9 +138,9 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
       if (next) rail.update(next, now);
       else rail.reset();
     }
-    const blocked = adapter.hasFocusedOverlay() || (slots.length === 0 && tui.hasOverlay());
+    const blocked = adapter.hasFocusedOverlay() || (!overlays.active && tui.hasOverlay());
     if (blocked) {
-      if (!suppressed) draw(undefined);
+      if (!suppressed) overlays.draw(undefined);
       suppressed = true;
       wake(undefined, now);
       return;
@@ -104,7 +149,7 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
     if (!changed && !timed && !pointerChanged && !suppressed && !repaint) return;
     pointerChanged = false;
     suppressed = false;
-    const changedPaint = draw(rail.frame(now));
+    const changedPaint = overlays.draw(rail.frame(now));
     if (changedPaint || repaint) adapter.requestPaint();
     repaint = false;
     wake(rail.nextWake(now), now);
@@ -123,70 +168,9 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
     timer.unref();
   }
 
-  function draw(frame: RailFrame | undefined): boolean {
-    if (!frame) {
-      if (slots.length === 0) return false;
-      for (const slot of slots) slot.handle.hide();
-      slots.length = 0;
-      return true;
-    }
-    let changed = false;
-    // Reposition rows without remounting them: Pi invalidates transcript output when overlays mount or unmount.
-    for (const [i, row] of frame.rows.entries()) {
-      const slot = slots[i];
-      if (!slot) {
-        slots.push(mountRow(row));
-        changed = true;
-        continue;
-      }
-      changed ||= !slot.visible || slot.row.text !== row.text || slot.row.x !== row.x ||
-        slot.row.y !== row.y || slot.row.width !== row.width;
-      slot.visible = true;
-      if (slot.row.text !== row.text) slot.lines = [row.text];
-      slot.row = row;
-      slot.options.row = row.y;
-      slot.options.col = row.x;
-      slot.options.width = row.width;
-    }
-    for (let i = frame.rows.length; i < slots.length; i++) {
-      const slot = slots[i]!;
-      changed ||= slot.visible;
-      slot.visible = false;
-    }
-    return changed;
-  }
-
-  function mountRow(row: RailRow): OverlaySlot {
-    const options: OverlayOptions = {
-      row: row.y, col: row.x, width: row.width, nonCapturing: true, visible: () => slot.visible,
-    };
-    let pressed: PromptAnchor | undefined;
-    const component: Component = {
-      render: () => slot.lines,
-      invalidate() {},
-      handleMouse(event) {
-        pointer(event);
-        if (event.type === "press" && event.button === "left") {
-          pressed = slot.row.prompt;
-          if (pressed) return { handled: true };
-        }
-        if (event.type === "click" && event.button === "left" && pressed) {
-          const target = pressed;
-          pressed = undefined;
-          adapter?.jump(target);
-          return { handled: true };
-        }
-        return undefined;
-      },
-    };
-    // Pi schedules the paint after showOverlay returns; the component then sees the first row.
-    const slot: OverlaySlot = { row, visible: true, lines: [row.text], options, handle: tui.showOverlay(component, options) };
-    return slot;
-  }
-
   function detach(): void {
     wake(undefined, 0);
-    draw(undefined);
+    overlays.draw(undefined);
     adapter?.dispose();
     adapter = undefined;
     snapshot = undefined;
@@ -196,9 +180,15 @@ function attach(tui: TUI, theme: Theme, onUnsupported: () => void): RecallWidget
 
   queue();
   return {
-    recordPrompt(timestamp) {
-      adapter?.recordPrompt(timestamp);
-      queue();
+    livePrompts,
+    setEnabled(next) {
+      if (enabled === next) return;
+      enabled = next;
+      if (enabled) queue();
+      else {
+        attempted = false;
+        detach();
+      }
     },
     render() {
       queue();

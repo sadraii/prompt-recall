@@ -76,9 +76,11 @@ function blend(from: Color, to: Color, amount: number): Color {
 }
 
 function promptPreview(prompt: PromptAnchor): Preview {
-  const lineEnd = prompt.text.search(/[\r\n\u2028\u2029]/);
-  const firstLine = lineEnd < 0 ? prompt.text : prompt.text.slice(0, lineEnd);
-  const line = replaceControlCharacters(stripTerminalSequences(firstLine)).trim();
+  let line = "";
+  for (const [candidate] of prompt.text.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    line = replaceControlCharacters(stripTerminalSequences(candidate)).trim();
+    if (line) break;
+  }
   if (prompt.timestamp !== undefined) {
     const date = new Date(prompt.timestamp);
     if (!Number.isNaN(date.getTime())) {
@@ -163,9 +165,11 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (!moved && idleAt === undefined) return;
     target = anchorIndex(next);
     if (moved) {
-      if (idleAt === undefined || fadeAt !== undefined || reducedMotion) {
+      if (idleAt === undefined || reducedMotion) {
         cursor = target;
         paintedOffset = undefined;
+      } else if (fadeAt !== undefined) {
+        cursor = paintedOffset === undefined ? target : paintedOffset / rowPitch;
       }
       idleAt = now + idleDelay;
       fadeAt = undefined;
@@ -210,7 +214,8 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     const rows: RailRow[] = [];
     const right = rect.x + rect.width;
     const center = rect.y + Math.floor(rect.height / 2);
-    const desiredOffset = Math.round(cursor * rowPitch);
+    const desired = cursor * rowPitch;
+    const desiredOffset = Math.round(desired);
     const maximum = (prompts.length - 1) * rowPitch;
     let offset = desiredOffset;
     if (!reducedMotion && paintedOffset !== undefined) {
@@ -219,8 +224,8 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     }
     if (offset !== paintedOffset) paintedAt = now;
     paintedOffset = offset;
-    const displayed = offset === desiredOffset ? cursor : offset / rowPitch;
-    const focus = Math.round(displayed);
+    const focus = Math.round(offset / rowPitch);
+    const colorAnchor = Math.max(offset - 0.5, Math.min(offset + 0.5, desired)) / rowPitch;
     const single = rect.height < rowPitch + 1;
     const padding = rect.height >= 2 ? 1 : 0;
     const bottom = rect.y + rect.height - 1;
@@ -236,7 +241,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
       priorTime = time;
 
       const current = i === focus;
-      const distance = Math.abs(i - displayed);
+      const distance = Math.abs(i - colorAnchor);
       const width = current ? rect.width : rect.width - 2;
       const emphasis = 1 - distance * distance;
       const fg = blend(blend(colors.dim, colors.muted, 2.5 - distance), colors.accent, emphasis);
