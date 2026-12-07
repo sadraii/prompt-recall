@@ -27,8 +27,6 @@ export interface Rail {
 
 const idleDelay = 1000;
 const fadeDuration = 240;
-const revealDuration = 150;
-const revealLookback = 3;
 const minimumPrompts = 3;
 const motionTime = 100;
 const frameInterval = 16;
@@ -105,7 +103,6 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
   let pointerY = -1;
   let idleAt: number | undefined;
   let fadeAt: number | undefined;
-  let reveal: { from: number; start: number } | undefined;
   let cursor = 0;
   let target = 0;
   let motionAt = 0;
@@ -120,7 +117,6 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
   function hide(): void {
     idleAt = undefined;
     fadeAt = undefined;
-    reveal = undefined;
     paintedOffset = undefined;
   }
 
@@ -135,11 +131,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (fadeAt !== undefined && now >= fadeAt + fadeDuration) hide();
     if (idleAt === undefined) return;
 
-    if (reveal) {
-      const t = Math.min(1, (now - reveal.start) / revealDuration);
-      cursor = reveal.from + (target - reveal.from) * t * t * (3 - 2 * t);
-      if (t === 1) reveal = undefined;
-    } else if (cursor !== target) {
+    if (cursor !== target) {
       const remaining = (target - cursor) * Math.exp((motionAt - now) / motionTime);
       cursor = Math.abs(remaining) < settleDistance ? target : target - remaining;
     }
@@ -174,24 +166,15 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
       if (idleAt === undefined || fadeAt !== undefined || reducedMotion) {
         cursor = target;
         paintedOffset = undefined;
-        if (retreated && !reducedMotion) {
-          const from = Math.max(0, Math.round(target) - revealLookback);
-          if (from !== target) {
-            cursor = from;
-            reveal = { from, start: now };
-          }
-        }
       }
       idleAt = now + idleDelay;
       fadeAt = undefined;
     }
     if (reducedMotion || !rect) {
       cursor = target;
-      reveal = undefined;
     } else {
       const latest = next.prompts.length - 1;
       cursor = Math.min(cursor, latest);
-      if (reveal && reveal.from > latest) reveal = undefined;
     }
     if (wasHeld && !held() && fadeAt === undefined && idleAt !== undefined && now >= idleAt) startFade(now);
     motionAt = now;
@@ -219,7 +202,6 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
   }
 
   function frame(now: number): RailFrame | undefined {
-    const spinning = reveal !== undefined;
     advance(now);
     if (idleAt === undefined || !rect || !snapshot) return undefined;
     const fade = fadeAt === undefined ? 0 : (now - fadeAt) / fadeDuration;
@@ -231,7 +213,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     const desiredOffset = Math.round(cursor * rowPitch);
     const maximum = (prompts.length - 1) * rowPitch;
     let offset = desiredOffset;
-    if (!spinning && !reducedMotion && paintedOffset !== undefined) {
+    if (!reducedMotion && paintedOffset !== undefined) {
       const step = now - paintedAt >= frameInterval ? 1 : 0;
       offset = Math.min(maximum, Math.max(paintedOffset - step, Math.min(paintedOffset + step, desiredOffset)));
     }
@@ -288,7 +270,6 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (idleAt === undefined) return undefined;
     if (fadeAt !== undefined) return Math.max(now, Math.min(rect ? now + frameInterval : Infinity, fadeAt + fadeDuration));
     const idleWake = held() ? undefined : Math.max(now, idleAt);
-    if (reveal) return Math.min(idleWake ?? Infinity, now + frameInterval, Math.max(now, reveal.start + revealDuration));
     if (cursor !== target || (rect && paintedOffset !== Math.round(target * rowPitch))) {
       return Math.min(idleWake ?? Infinity, now + frameInterval);
     }

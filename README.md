@@ -10,7 +10,7 @@ From a `pi-playground` checkout next to this repository, load it for one session
 
 For stock Pi 1.8.0, use `pi --tui-mode fullscreen -e /path/to/prompt-recall`. To keep it enabled, run `pi install /path/to/prompt-recall`. The interactive browser mock is at [`mock-design/index.html`](mock-design/index.html).
 
-- Scroll up from the latest reply to reveal the rail. It starts three prompts back and spins into place in 150 ms.
+- Scroll up from the latest reply to reveal the rail. It highlights the prompt nearest the current scroll position immediately.
 - Prompt cards use the active Pi theme for text and borders, with no tinted background fill.
 - Click a prompt to jump to its message without sending anything or changing the draft. Keep scrolling over the rail to move the main transcript.
 - The rail fades after one second without scrolling unless the pointer is inside it. It hides when you return to the latest reply.

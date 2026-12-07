@@ -50,53 +50,26 @@ test("the rail stays hidden until the displayed history has three user prompts",
   }
 });
 
-test("retreat from the live tail spins from three prompts back with smoothstep over 150 ms", () => {
+test("leaving the live tail shows the latest prompt immediately without animation", () => {
   const view = {};
   const rail = createRail(theme, false);
   rail.update(at(view, 8, true), 100);
   assert.equal(rail.frame(100), undefined);
   assert.equal(rail.nextWake(100), undefined);
 
-  rail.update(at(view, 6), 110);
-  assert.equal(focused(rail.frame(110)), "3");
-  assert.equal(rail.nextWake(110), 126);
-  assert.equal(focused(rail.frame(147.5)), "3"); // The linear position would focus prompt 4.
-  assert.equal(focused(rail.frame(210)), "5");
-  rail.frame(259);
-  assert.equal(rail.nextWake(259), 260);
-  assert.equal(focused(rail.frame(260)), "6");
-  assert.equal(rail.nextWake(260), 1110);
+  rail.update(at(view, 8), 110);
+  const first = rail.frame(110);
+  assert.equal(focused(first), "8");
+  assert.equal(rail.nextWake(110), 1110);
+  assert.deepEqual(rail.frame(260), first);
 });
 
-test("the opening spin moves padded bubbles through intermediate rows without overlap", () => {
-  const view = {};
-  const rail = createRail(theme, false);
-  rail.update(at(view, 8, true), 0);
-  rail.update(at(view, 6), 10);
-  const rows: number[] = [];
-  for (const elapsed of [0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 150]) {
-    const frame = rail.frame(10 + elapsed);
-    assert.ok(frame);
-    const marker = body(frame, "4");
-    assert.ok(marker);
-    rows.push(marker.y);
-    assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
-    assert.ok(frame.rows.every(row => row.y >= viewport.y && row.y < viewport.y + viewport.height));
-    const bodies = frame.rows.filter(row => row.prompt && stripTerminalSequences(row.text).endsWith("●"));
-    assert.equal(bodies.filter(row => row.width === frame.rect.width).length, 1);
-    assert.ok(bodies.every(row => row.width === frame.rect.width - (row.prompt?.id === focused(frame) ? 0 : 2)));
-  }
-  assert.equal(rows[0]! - rows.at(-1)!, 6);
-  assert.ok(new Set(rows).size >= 6);
-  assert.ok(rows.slice(1).every((row, index) => rows[index]! - row >= 0 && rows[index]! - row <= 2));
-});
-
-test("retreat lookback clamps to the oldest prompt and following cancels it immediately", () => {
+test("a jump from live opens at the scrolled-to prompt, and following hides the rail immediately", () => {
   const view = {};
   const rail = createRail(theme, false);
   rail.update(at(view, 8, true), 0);
   rail.update(at(view, 1), 10);
-  assert.equal(focused(rail.frame(10)), "0");
+  assert.equal(focused(rail.frame(10)), "1");
   rail.update(at(view, 8, true), 20);
   assert.equal(rail.frame(20), undefined);
   assert.equal(rail.nextWake(20), undefined);
@@ -132,7 +105,7 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   assert.equal(focused(rail.frame(500)), "7");
 });
 
-test("idle starts at one second despite viewport updates; a new scroll reveals without a spin", () => {
+test("idle starts at one second despite viewport updates; scrolling reveals the rail immediately", () => {
   const view = {};
   const rail = createRail(theme, false);
   const snapshot = at(view, 3);
@@ -195,7 +168,7 @@ test("a replacement transcript drops old animation and hover; reset drops pendin
   assert.equal(rail.nextWake(1301), undefined);
 });
 
-test("reduced motion makes the intro, ordinary scroll, and post-idle dismissal immediate", () => {
+test("reduced motion makes ordinary scroll and post-idle dismissal immediate", () => {
   const view = {};
   const rail = createRail(theme, true);
   rail.update(at(view, 8, true), 0);
