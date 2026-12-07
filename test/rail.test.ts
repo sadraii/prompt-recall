@@ -107,8 +107,10 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   rail.update({ ...after, top: after.top + 70 }, 20);
   assert.equal(focused(rail.frame(20)), "1");
   const moving = rail.frame(80);
-  assert.equal(focused(moving), "4");
-  assert.ok(body(moving, "3")!.y < oldestPosition!);
+  assert.equal(body(moving, "3")!.y, oldestPosition! - 1);
+  assert.equal(body(rail.frame(81), "3")!.y, oldestPosition! - 1);
+  assert.equal(body(rail.frame(96), "3")!.y, oldestPosition! - 2);
+  for (let now = 112; now < 500; now += 16) rail.frame(now);
   assert.equal(focused(rail.frame(500)), "7");
 });
 
@@ -226,6 +228,10 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   assert.equal(upper.prompt, current.prompt);
   assert.equal(lower.prompt, current.prompt);
   assert.match(upper.text, /\x1b\[48;2;62;50;35m/u);
+  for (const [row, corner] of [[upper, "╭"], [lower, "╰"]] as const) {
+    const beforeCorner = row.text.slice(0, row.text.indexOf(corner));
+    assert.doesNotMatch(beforeCorner, /\x1b\[48;/u);
+  }
   assert.match(old.text, /\x1b\[48;2;39;43;51m/u);
   const divider = frame.rows.find(row => stripTerminalSequences(row.text).includes("WED 02 DEC"));
   assert.equal(divider?.y, old.y + 2);
