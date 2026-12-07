@@ -1,0 +1,20 @@
+# Dependencies and generated output
+node_modules/
+/dist/
+/coverage/
+*.tsbuildinfo
+*.tgz
+
+# Local npm logs and secrets
+npm-debug.log*
+.env
+.env.*
+!.env.example
+
+# Local Pi test state and workspace settings
+/.pi-local/
+/.pi/settings.json
+
+# OS files
+.DS_Store
+Thumbs.db
