@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Theme, ThemeStyle } from "@earendil-works/pi-coding-agent";
+import { rgbColor, stripTerminalSequences, styleText, visibleWidth } from "@earendil-works/pi-tui";
+import { createRail, type RailFrame } from "../src/rail.ts";
+import type { PromptAnchor, TranscriptSnapshot } from "../src/transcript.ts";
+
+const colors = {
+  accent: rgbColor(244, 196, 130),
+  muted: rgbColor(165, 173, 182),
+  dim: rgbColor(114, 120, 131),
+  borderMuted: rgbColor(126, 106, 85),
+  selectedBg: rgbColor(62, 50, 35),
+  customMessageBg: rgbColor(39, 43, 51),
+};
+const theme = {
+  colors,
+  style(text: string, { fg, bg, ...attributes }: ThemeStyle): string {
+    return styleText(text, {
+      ...attributes,
+      fg: typeof fg === "string" ? colors[fg as keyof typeof colors] : fg,
+      bg: typeof bg === "string" ? colors[bg as keyof typeof colors] : bg,
+    }, "truecolor");
+  },
+} as Theme;
+
+const viewport = { x: 4, y: 6, width: 120, height: 21 };
+const prompts = Array.from({ length: 9 }, (_, i) => ({ row: i * 100, text: `Prompt ${i}`, id: `${i}` }));
+
+function at(view: object, i: number, following = false): TranscriptSnapshot {
+  return { view, rect: viewport, prompts, top: prompts[i]!.row - viewport.height * 0.37, following };
+}
+
+function focused(frame: RailFrame | undefined): string | undefined {
+  assert.ok(frame);
+  return frame.rows.find(row => row.text.includes("\x1b[1m"))?.prompt?.id;
+}
+
+test("retreat from the live tail spins from three prompts back with smoothstep over 150 ms", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  rail.update(at(view, 8, true), 100);
+  assert.equal(rail.frame(100), undefined);
+  assert.equal(rail.nextWake(100), undefined);
+
+  rail.update(at(view, 6), 110);
+  assert.equal(focused(rail.frame(110)), "3");
+  assert.equal(rail.nextWake(110), 126);
+  assert.equal(focused(rail.frame(147.5)), "3"); // The linear position would focus prompt 4.
+  assert.equal(focused(rail.frame(210)), "5");
+  rail.frame(259);
+  assert.equal(rail.nextWake(259), 260);
+  assert.equal(focused(rail.frame(260)), "6");
+  assert.equal(rail.nextWake(260), 1110);
+});
+
+test("retreat lookback clamps to the oldest prompt and following cancels it immediately", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  rail.update(at(view, 8, true), 0);
+  rail.update(at(view, 1), 10);
+  assert.equal(focused(rail.frame(10)), "0");
+  rail.update(at(view, 8, true), 20);
+  assert.equal(rail.frame(20), undefined);
+  assert.equal(rail.nextWake(20), undefined);
+
+  rail.update(at(view, 0), 25);
+  assert.equal(focused(rail.frame(25)), "0");
+  assert.equal(rail.nextWake(25), 1025);
+});
+
+test("ordinary scroll eases and preserves the fractional anchor between prompt rows", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  const before = at(view, 1);
+  rail.update(before, 0);
+  const first = rail.frame(0);
+  assert.equal(focused(first), "1");
+  const oldestPosition = first?.rows.find(row => row.prompt?.id === "4")?.y;
+  assert.notEqual(oldestPosition, undefined);
+
+  const after = at(view, 6);
+  rail.update({ ...after, top: after.top + 70 }, 20);
+  assert.equal(focused(rail.frame(20)), "1");
+  const moving = rail.frame(80);
+  assert.equal(focused(moving), "5");
+  assert.ok(moving!.rows.find(row => row.prompt?.id === "4")!.y < oldestPosition!);
+  assert.equal(focused(rail.frame(500)), "7");
+});
+
+test("idle starts at one second despite viewport updates; a new scroll reveals without a spin", () => {
+  const view = {};
+  const rail = createRail(theme, false);
+  const snapshot = at(view, 3);
+  rail.update(snapshot, 0);
+  rail.update({ ...snapshot, rect: { ...viewport, x: viewport.x + 1 }, prompts: [...prompts] }, 900);
+  const before = rail.frame(999);
+  assert.equal(focused(before), "3");
+  assert.equal(rail.nextWake(999), 1000);
+  const onset = rail.frame(1000);
+  const middle = rail.frame(1120);
+  assert.ok(onset && middle);
+  assert.ok(onset.rows.every(row => row.prompt === undefined));
+  assert.notEqual(middle.rows[0]?.text, before?.rows[0]?.text);
+  assert.equal(rail.nextWake(1239), 1240);
+  assert.equal(rail.frame(1240), undefined);
+  assert.equal(rail.nextWake(1240), undefined);
+
+  rail.update(at(view, 7), 1300);
+  assert.equal(focused(rail.frame(1300)), "7");
+  assert.equal(rail.nextWake(1300), 2300);
+});
+
+test("pointer over an unpainted gap holds through the deadline and leaving starts a fade", () => {
+  const rail = createRail(theme, false);
+  rail.update(at({}, 4), 0);
+  const initial = rail.frame(0);
+  assert.ok(initial);
+  const gap = initial.rows.find(row => row.width === 1);
+  assert.ok(gap && gap.x > initial.rect.x);
+  rail.point(initial.rect.x, gap.y, 50);
+  assert.equal(focused(rail.frame(1400)), "4");
+  assert.equal(rail.nextWake(1400), undefined);
+
+  rail.point(initial.rect.x + initial.rect.width, gap.y, 1500);
+  assert.ok(rail.frame(1500)?.rows.every(row => row.prompt === undefined));
+  assert.equal(rail.nextWake(1500), 1516);
+  rail.point(initial.rect.x, gap.y, 1550);
+  assert.ok(rail.frame(1739));
+  assert.equal(rail.frame(1740), undefined);
+});
+
+test("a replacement transcript drops old animation and hover; reset drops pending wakeups", () => {
+  const firstView = {};
+  const rail = createRail(theme, false);
+  rail.update(at(firstView, 8, true), 0);
+  rail.update(at(firstView, 6), 5);
+  const initial = rail.frame(5);
+  assert.ok(initial);
+  rail.point(initial.rect.x, initial.rect.y, 10);
+
+  rail.update(at({}, 8), 15);
+  assert.equal(focused(rail.frame(15)), "8");
+  assert.equal(rail.nextWake(15), 1015);
+  assert.ok(rail.frame(1200));
+  assert.equal(rail.frame(1255), undefined);
+  rail.update(at({}, 2), 1300);
+  assert.equal(focused(rail.frame(1300)), "2");
+  rail.reset();
+  assert.equal(rail.frame(1301), undefined);
+  assert.equal(rail.nextWake(1301), undefined);
+});
+
+test("reduced motion makes the intro, ordinary scroll, and post-idle dismissal immediate", () => {
+  const view = {};
+  const rail = createRail(theme, true);
+  rail.update(at(view, 8, true), 0);
+  rail.update(at(view, 7), 10);
+  assert.equal(focused(rail.frame(10)), "7");
+  assert.equal(rail.nextWake(10), 1010);
+  rail.update(at(view, 0), 20);
+  const frame = rail.frame(20);
+  assert.ok(frame);
+  assert.equal(focused(frame), "0");
+  rail.point(frame.rect.x, frame.rect.y, 100);
+  assert.equal(focused(rail.frame(1020)), "0");
+  rail.point(frame.rect.x - 1, frame.rect.y, 1100);
+  assert.equal(rail.frame(1100), undefined);
+  assert.equal(rail.nextWake(1100), undefined);
+});
+
+test("time and day rail confines control-safe grapheme previews to right-aligned cell segments", () => {
+  const view = {};
+  const rail = createRail(theme, true);
+  const rect = { x: 9, y: 10, width: 100, height: 15 };
+  const date = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).toISOString();
+  const anchors: PromptAnchor[] = [
+    { row: 50, timestamp: date(1, 21, 12), text: "Yesterday", id: "old" },
+    { row: 100, timestamp: date(2, 8, 4), text: `\x1b[2J\x1b]52;c;bm90ZQ==\x07task ${"👩🏽‍💻".repeat(20)}\nsecond line`, id: "current" },
+    { row: 150, text: "New live prompt", id: "live" },
+  ];
+  rail.update({ view, top: 100 - rect.height * 0.37, following: false, prompts: anchors, rect }, 0);
+  const frame = rail.frame(0);
+  assert.ok(frame);
+  assert.deepEqual(frame.rect, { x: 68, y: 11, width: 40, height: 13 });
+  assert.equal(focused(frame), "current");
+  const current = frame.rows.find(row => row.prompt?.id === "current");
+  const old = frame.rows.find(row => row.prompt?.id === "old");
+  const live = frame.rows.find(row => row.prompt?.id === "live");
+  assert.ok(current && old && live);
+  assert.equal(current.y, 17);
+  assert.ok(old.width < current.width);
+  assert.match(stripTerminalSequences(old.text), /21:12 ●$/u);
+  assert.match(stripTerminalSequences(current.text), /^ task (?:👩🏽‍💻)+… *08:04 ●$/u);
+  assert.doesNotMatch(current.text, /\x1b\[(?:0m|2J)|\x1b\]52/u);
+  assert.match(stripTerminalSequences(live.text), /^ New live prompt +●$/u);
+  const divider = frame.rows.find(row => stripTerminalSequences(row.text).includes("WED 02 DEC"));
+  assert.equal(divider?.y, old.y + 1);
+  assert.equal(divider?.prompt, undefined);
+  const stem = frame.rows.find(row => stripTerminalSequences(row.text) === "│");
+  assert.equal(stem?.y, current.y + 1);
+  assert.equal(stem?.width, 1);
+  assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
+  for (const row of frame.rows) {
+    assert.ok(row.x >= frame.rect.x);
+    assert.equal(row.x + row.width, rect.x + rect.width - 1);
+    assert.equal(visibleWidth(row.text), row.width);
+  }
+});
+
+test("narrow viewports stay clear and a single-row viewport still shows the focused prompt", () => {
+  const rail = createRail(theme, true);
+  const snapshot = at({}, 2);
+  rail.update({ ...snapshot, rect: { ...viewport, width: 34 } }, 0);
+  assert.equal(rail.frame(0), undefined);
+  rail.update({ ...snapshot, rect: { ...viewport, width: 35, height: 1 } }, 10);
+  const frame = rail.frame(10);
+  assert.ok(frame);
+  assert.equal(frame.rows.length, 1);
+  assert.equal(focused(frame), "2");
+  assert.equal(frame.rows[0]?.width, 14);
+});
