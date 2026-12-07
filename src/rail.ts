@@ -32,7 +32,7 @@ const revealLookback = 3;
 const motionTime = 100;
 const frameInterval = 16;
 const settleDistance = 0.004;
-const rowPitch = 3;
+const rowPitch = 2;
 const neighborCount = 3;
 const anchorFraction = 0.37;
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -45,7 +45,7 @@ interface Preview {
 
 function railRect(viewport: Rect): Rect | undefined {
   const width = Math.min(40, Math.floor(viewport.width * 0.4));
-  const height = Math.min(viewport.height, neighborCount * rowPitch * 2 + 3);
+  const height = Math.min(viewport.height, neighborCount * rowPitch * 2 + 2);
   if (width < 14 || height < 1) return undefined;
   return {
     x: viewport.x + viewport.width - width - 1,
@@ -239,10 +239,10 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     const displayed = offset === desiredOffset ? cursor : offset / rowPitch;
     const focus = Math.round(displayed);
     const single = rect.height < rowPitch + 1;
-    const padding = rect.height >= 3 ? 1 : 0;
+    const padding = rect.height >= 2 ? 1 : 0;
     const bottom = rect.y + rect.height - 1;
     // Include clipped borders so a bubble enters or leaves one terminal row at a time.
-    const first = single ? focus : Math.max(0, Math.ceil((rect.y - padding - center + offset) / rowPitch));
+    const first = single ? focus : Math.max(0, Math.ceil((rect.y - center + offset) / rowPitch));
     const last = single ? focus : Math.min(prompts.length - 1, Math.floor((bottom + padding - center + offset) / rowPitch));
     let priorTime = first > 0 ? preview(prompts[first - 1]!).time : undefined;
     for (let i = first; i <= last; i++) {
@@ -278,10 +278,6 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
         const edge = padding ? style("│", border, fade) : "";
         const text = edge + style(` ${snippet}${stamp} ●`, fg, fade, current);
         rows.push({ x, y, width, text, ...hit });
-      }
-      if (padding && y + 1 >= rect.y && y + 1 <= bottom) {
-        const text = style(`╰${"─".repeat(width - 2)}┤`, border, fade);
-        rows.push({ x, y: y + 1, width, text, ...hit });
       }
     }
     return { rect, rows };

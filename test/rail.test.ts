@@ -76,8 +76,8 @@ test("the opening spin moves padded bubbles through intermediate rows without ov
     assert.equal(bodies.filter(row => row.width === frame.rect.width).length, 1);
     assert.ok(bodies.every(row => row.width === frame.rect.width - (row.prompt?.id === focused(frame) ? 0 : 2)));
   }
-  assert.equal(rows[0]! - rows.at(-1)!, 9);
-  assert.ok(new Set(rows).size >= 7);
+  assert.equal(rows[0]! - rows.at(-1)!, 6);
+  assert.ok(new Set(rows).size >= 6);
   assert.ok(rows.slice(1).every((row, index) => rows[index]! - row >= 0 && rows[index]! - row <= 2));
 });
 
@@ -111,7 +111,8 @@ test("ordinary scroll eases and preserves the fractional anchor between prompt r
   assert.equal(focused(rail.frame(20)), "1");
   const moving = rail.frame(80);
   assert.equal(body(moving, "3")!.y, oldestPosition! - 1);
-  assert.equal(body(moving, "1")?.width, first?.rect.width);
+  assert.equal(body(moving, "1")?.width, first!.rect.width - 2);
+  assert.equal(body(moving, "2")?.width, first?.rect.width);
   assert.equal(body(rail.frame(81), "3")!.y, oldestPosition! - 1);
   const snapped = rail.frame(96);
   assert.equal(body(snapped, "3")!.y, oldestPosition! - 2);
@@ -215,7 +216,7 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   rail.update({ view, top: 100 - rect.height * 0.37, following: false, prompts: anchors, rect }, 0);
   const frame = rail.frame(0);
   assert.ok(frame);
-  assert.deepEqual(frame.rect, { x: 68, y: 10, width: 40, height: 15 });
+  assert.deepEqual(frame.rect, { x: 68, y: 10, width: 40, height: 14 });
   assert.equal(focused(frame), "current");
   const current = body(frame, "current");
   const old = body(frame, "old");
@@ -228,14 +229,11 @@ test("time and day rail confines control-safe grapheme previews to right-aligned
   assert.doesNotMatch(current.text, /\x1b\[(?:0m|2J)|\x1b\]52/u);
   assert.match(stripTerminalSequences(live.text), /^│ New live prompt +●$/u);
   const upper = frame.rows.find(row => row.y === current.y - 1);
-  const lower = frame.rows.find(row => row.y === current.y + 1);
-  assert.ok(upper && lower);
+  assert.ok(upper);
   assert.match(stripTerminalSequences(upper.text), /^╭─+ WED 02 DEC ┤$/u);
-  assert.match(stripTerminalSequences(lower.text), /^╰─+┤$/u);
   assert.equal(upper.prompt, current.prompt);
-  assert.equal(lower.prompt, current.prompt);
-  assert.equal(current.y - old.y, 3);
-  assert.equal(live.y - current.y, 3);
+  assert.equal(current.y - old.y, 2);
+  assert.equal(live.y - current.y, 2);
   assert.equal(new Set(frame.rows.map(row => row.y)).size, frame.rows.length);
   for (const row of frame.rows) {
     assert.ok(row.x >= frame.rect.x);
