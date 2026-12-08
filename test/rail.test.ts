@@ -95,6 +95,26 @@ test("a clicked prompt stays magnified above a nearby prompt until scrolling res
   assert.equal(focused(rail.frame(700)), "2");
 });
 
+test("the clicked card is magnified only after the transcript jump settles", () => {
+  const rail = createRail(theme, false);
+  const snapshot = at({}, 6);
+  rail.update(snapshot, 0);
+  assert.equal(focused(rail.frame(0)), "6");
+
+  const selectedPrompt = prompts[3]!;
+  const jump = { startedAt: 20, progress: 0 };
+  rail.update({ ...snapshot, selectedPrompt, jump }, 20);
+  const beginning = rail.frame(20);
+  assert.equal(focused(beginning), "6");
+  assert.ok(body(beginning, "3")!.width < body(beginning, "6")!.width);
+  rail.update({ ...snapshot, top: 400, selectedPrompt, jump: { ...jump, progress: 0.5 } }, 110);
+  const halfway = rail.frame(110);
+  assert.equal(focused(halfway), "6");
+  assert.ok(body(halfway, "3")!.y > body(beginning, "3")!.y);
+  rail.update({ ...snapshot, top: selectedPrompt.row, selectedPrompt }, 200);
+  assert.equal(focused(rail.frame(200)), "3");
+});
+
 test("ordinary scroll eases and preserves the fractional anchor between prompt rows", () => {
   const view = {};
   const rail = createRail(theme, false);

@@ -36,6 +36,7 @@ export interface TranscriptSnapshot {
 	readonly rect: Rect;
 	readonly prompts: readonly PromptAnchor[];
 	readonly selectedPrompt?: PromptAnchor;
+	readonly jump?: { readonly startedAt: number; readonly progress: number };
 }
 
 export interface TranscriptAdapter {
@@ -56,6 +57,7 @@ export interface LivePromptTracker {
 }
 
 const emptyPrompts: readonly PromptAnchor[] = [];
+const jumpDuration = 180;
 
 // Pi 1.8 fullscreen layout and render-cache internals. The extension TUI is a
 // forwarding proxy, so use its guarded methods rather than capturing a renderer.
@@ -300,6 +302,7 @@ export function mountTranscript(
 	onFrame: () => void,
 	onPointer: (event: TuiMouseEvent) => void,
 	tracker: LivePromptTracker,
+	options: { readonly reducedMotion: boolean },
 ): TranscriptAdapter | undefined {
 	if (!hasFullscreenLayout(tui)) return undefined;
 	const host = tui;
@@ -314,9 +317,13 @@ export function mountTranscript(
 	if (!transcript || transcript.children[0] !== document || !isTranscriptDocument(document)) return undefined;
 	const live = tracker[liveMetadata];
 	let index: PromptIndex | undefined;
-	let snapshot: (TranscriptSnapshot & { readonly view: ScrollView }) | undefined;
+	let snapshot: (TranscriptSnapshot & { readonly view: ScrollView; readonly maxTop: number }) | undefined;
 	let pending: { view: ScrollView; key: string | Component } | undefined;
-	let selection: { top: number; key: string | Component } | undefined;
+	let selection: {
+		top: number;
+		key: string | Component;
+		motion?: { readonly from: number; readonly startedAt: number; progress: number };
+	} | undefined;
 	let disposed = false;
 	let queued = false;
 
@@ -352,13 +359,16 @@ export function mountTranscript(
 		if (selection && (following || selection.top !== top)) selection = undefined;
 		const selectedPrompt = selection && index?.byKey.get(selection.key);
 		if (!selectedPrompt) selection = undefined;
+		const motion = selection?.motion;
 		return {
 			view,
 			top,
 			following,
 			rect: box.clip,
 			prompts,
+			maxTop: Math.max(0, lines.length - view.viewportHeight),
 			...(selectedPrompt && { selectedPrompt }),
+			...(motion && { jump: { startedAt: motion.startedAt, progress: motion.progress } }),
 		};
 	};
 
@@ -368,14 +378,24 @@ export function mountTranscript(
 		const request = pending;
 		pending = undefined;
 		snapshot = readSnapshot(request?.view);
-		if (request && snapshot?.view === request.view) {
-			const current = index?.byKey.get(request.key);
-			if (current) {
-				request.view.scrollTo(current.row, { disableFollow: true });
-				// Use the applied position even if Pi clamps a jump near the end.
-				selection = { top: request.view.scrollTop, key: request.key };
-				host.requestViewRender();
-			}
+		const current = request && snapshot?.view === request.view ? index?.byKey.get(request.key) : undefined;
+		if (request && current) {
+			const start = request.view.scrollTop;
+			request.view.scrollTo(options.reducedMotion ? current.row : start, { disableFollow: true });
+			selection = { top: request.view.scrollTop, key: request.key };
+			if (!options.reducedMotion) selection.motion = { from: start, startedAt: performance.now(), progress: 0 };
+			host.requestViewRender();
+		} else if (snapshot?.selectedPrompt && selection?.motion) {
+			const { from, startedAt } = selection.motion;
+			const elapsed = Math.min(1, (performance.now() - startedAt) / jumpDuration);
+			const progress = elapsed * elapsed * (3 - 2 * elapsed);
+			const destination = Math.min(snapshot.maxTop, snapshot.selectedPrompt.row);
+			snapshot.view.scrollTo(Math.round(from + (destination - from) * progress), { disableFollow: true });
+			selection.top = snapshot.view.scrollTop;
+			if (elapsed === 1) selection.motion = undefined;
+			else selection.motion.progress = progress;
+			// Keep rendering even when two animation steps round to the same terminal row.
+			host.requestViewRender();
 		}
 		if (!snapshot || snapshot.following) index = undefined;
 		onFrame();

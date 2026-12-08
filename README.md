@@ -18,7 +18,7 @@ Prompt Recall requires fullscreen mode, which is Pi's default. If you changed Pi
 
 - The rail appears when you scroll up from the latest reply and the chat history contains at least three of your prompts. It highlights the prompt nearest the current scroll position.
 - Prompt cards use the active Pi theme for text and borders, with no tinted background fill.
-- Click a prompt to jump to its message without sending anything or changing the draft. Keep scrolling over the rail to move the main transcript.
+- Click a prompt to scroll quickly to its message without sending anything or changing the draft. Scroll during the jump to take over, or scroll over the rail to move the main transcript.
 - The rail fades after one second without scrolling unless the pointer is inside it. It hides when you return to the latest reply.
 - Type `/prompt-recall` to turn the rail off or on. Pi shows the new status. The setting applies to all sessions under the same Pi profile and persists after restart.
 - Set `PROMPT_RECALL_REDUCED_MOTION=1` before starting Pi to turn off animation.
@@ -30,8 +30,10 @@ This version targets **Pi 1.8.0 in fullscreen mode**. It uses Pi's internal tran
 From a `pi-playground` checkout next to this repository, load the local extension for one session:
 
 ```sh
-./pi-test.sh --tui-mode fullscreen -e ../prompt-recall
+./pi-test.sh --tui-mode fullscreen -ne -e ../prompt-recall
 ```
+
+`-ne` disables automatic extension loading so an installed npm copy cannot replace the local one. Pi still loads the explicit `-e` path.
 
 ```sh
 npm ci --ignore-scripts

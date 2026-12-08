@@ -40,13 +40,13 @@ async function render(tui: TuiAltScreen, adapter: TranscriptAdapter, afterPaint?
 	return snapshot;
 }
 
-function openTranscript(t: TestContext) {
+function openTranscript(t: TestContext, options = { reducedMotion: true }) {
 	const { chat, document, root, view } = makeLayout();
 	const tui = new TuiAltScreen(new MemoryTerminal());
 	tui.addChild(document);
 	tui.setLayoutRoot(root);
 	const tracker = createLivePromptTracker(tui);
-	const adapter = mountTranscript(tui, () => {}, () => {}, tracker);
+	const adapter = mountTranscript(tui, () => {}, () => {}, tracker, options);
 	assert.ok(adapter);
 	tui.start();
 	t.after(() => {
@@ -144,7 +144,7 @@ test("keeps live timestamps across regular mode and a fresh fullscreen mount", a
 
 	first.addChild(document);
 	first.setLayoutRoot(root);
-	const oldAdapter = mountTranscript(facade, () => {}, () => {}, tracker);
+	const oldAdapter = mountTranscript(facade, () => {}, () => {}, tracker, { reducedMotion: false });
 	assert.ok(oldAdapter);
 	tracker.begin("Fullscreen prompt", firstAt);
 	chat.addChild(new UserMessageComponent("Fullscreen prompt"));
@@ -163,7 +163,7 @@ test("keeps live timestamps across regular mode and a fresh fullscreen mount", a
 	renderer = next;
 	next.addChild(document);
 	next.setLayoutRoot(root);
-	const adapter = mountTranscript(facade, () => {}, () => {}, tracker);
+	const adapter = mountTranscript(facade, () => {}, () => {}, tracker, { reducedMotion: false });
 	assert.ok(adapter);
 	next.start();
 	t.after(() => {
@@ -194,7 +194,7 @@ test("rejects an unsupported fullscreen document without changing the root", (t)
 		const root = new VStack([new ScrollView(content, { primary: true })]);
 		tui.setLayoutRoot(root);
 		setLayoutRoot.mock.resetCalls();
-		assert.equal(mountTranscript(tui, () => {}, () => {}, tracker), undefined);
+		assert.equal(mountTranscript(tui, () => {}, () => {}, tracker, { reducedMotion: false }), undefined);
 		assert.equal(setLayoutRoot.mock.callCount(), 0);
 	}
 });
@@ -276,4 +276,43 @@ test("ignores stale selections replaced by equal rendered text and resolves surv
 	assert.equal(clamped.selectedPrompt, clamped.prompts[0]);
 	view.scrollTo(clamped.top - 1, { disableFollow: true });
 	assert.equal((await render()).selectedPrompt, undefined);
+});
+
+test("animates the transcript through intermediate rows and lets manual scrolling take over", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const { adapter, chat, render, view } = openTranscript(t, { reducedMotion: false });
+	chat.addChild(new UserMessageComponent("Start", undefined, 1, [], "start"));
+	chat.addChild(new Spacer(80));
+	chat.addChild(new UserMessageComponent("Destination", undefined, 1, [], "destination"));
+	chat.addChild(new Spacer(20));
+	view.scrollTo(0, { disableFollow: true });
+	const { prompts: [start, destination] } = await render();
+	assert.ok(start && destination);
+
+	adapter.jump(destination);
+	assert.equal((await render()).top, 0);
+	now = 90;
+	await render();
+	const midway = await render();
+	assert.ok(midway.top > 0 && midway.top < destination.row);
+	assert.equal(midway.jump?.progress, 0.5);
+	now = 200;
+	await render();
+	const settled = await render();
+	assert.equal(settled.top, destination.row);
+	assert.equal(settled.selectedPrompt?.id, destination.id);
+	assert.equal(settled.jump, undefined);
+
+	adapter.jump(start);
+	await render();
+	now += 90;
+	await render();
+	view.scrollBy(-3);
+	const manualTop = view.scrollTop;
+	const interrupted = await render();
+	assert.equal(interrupted.jump, undefined);
+	assert.equal(interrupted.selectedPrompt, undefined);
+	now += 200;
+	assert.equal((await render()).top, manualTop);
 });

@@ -110,6 +110,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
   let motionAt = 0;
   let paintedOffset: number | undefined;
   let paintedAt = 0;
+  let jumpFrom = 0;
 
   function held(): boolean {
     return rect !== undefined && pointerX >= rect.x && pointerX < rect.x + rect.width &&
@@ -133,7 +134,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (fadeAt !== undefined && now >= fadeAt + fadeDuration) hide();
     if (idleAt === undefined) return;
 
-    if (cursor !== target) {
+    if (!snapshot?.jump && cursor !== target) {
       const remaining = (target - cursor) * Math.exp((motionAt - now) / motionTime);
       cursor = Math.abs(remaining) < settleDistance ? target : target - remaining;
     }
@@ -162,10 +163,19 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
 
     const retreated = !changedView && previous?.following === true;
     const moved = changedView || retreated || previous?.top !== next.top || (previous?.prompts.length ?? 0) < minimumPrompts;
-    const jumped = next.selectedPrompt !== undefined && (moved || previous?.selectedPrompt?.row !== next.selectedPrompt.row);
-    if (!moved && !jumped && idleAt === undefined) return;
+    const jumped = next.selectedPrompt !== undefined &&
+      (moved || previous?.selectedPrompt?.row !== next.selectedPrompt.row || previous?.jump !== undefined);
+    if (!moved && !jumped && !next.jump && idleAt === undefined) return;
     target = anchorIndex(next);
-    if (moved || jumped) {
+    if (next.jump) {
+      if (previous?.jump?.startedAt !== next.jump.startedAt || previous?.selectedPrompt?.row !== next.selectedPrompt?.row) {
+        jumpFrom = paintedOffset === undefined ? target : paintedOffset / rowPitch;
+      }
+      cursor = jumpFrom + (target - jumpFrom) * next.jump.progress;
+      paintedOffset = undefined;
+      idleAt = now + idleDelay;
+      fadeAt = undefined;
+    } else if (moved || jumped) {
       if (jumped || idleAt === undefined || reducedMotion) {
         cursor = target;
         paintedOffset = undefined;
@@ -225,7 +235,8 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     }
     if (offset !== paintedOffset) paintedAt = now;
     paintedOffset = offset;
-    const focus = Math.round(offset / rowPitch);
+    // Keep the previous card magnified until the clicked card reaches its destination.
+    const focus = Math.round(snapshot.jump ? jumpFrom : offset / rowPitch);
     const colorAnchor = Math.max(offset - 0.5, Math.min(offset + 0.5, desired)) / rowPitch;
     const single = rect.height < rowPitch + 1;
     const padding = rect.height >= 2 ? 1 : 0;
@@ -276,7 +287,7 @@ export function createRail(theme: Theme, reducedMotion: boolean): Rail {
     if (idleAt === undefined) return undefined;
     if (fadeAt !== undefined) return Math.max(now, Math.min(rect ? now + frameInterval : Infinity, fadeAt + fadeDuration));
     const idleWake = held() ? undefined : Math.max(now, idleAt);
-    if (cursor !== target || (rect && paintedOffset !== Math.round(target * rowPitch))) {
+    if (!snapshot?.jump && (cursor !== target || (rect && paintedOffset !== Math.round(target * rowPitch)))) {
       return Math.min(idleWake ?? Infinity, now + frameInterval);
     }
     return idleWake;

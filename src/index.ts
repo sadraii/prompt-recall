@@ -81,7 +81,8 @@ interface RecallWidget extends Component {
 }
 
 function attach(tui: TUI, theme: Theme, enabled: boolean, onUnsupported: () => void): RecallWidget {
-  const rail = createRail(theme, process.env.PROMPT_RECALL_REDUCED_MOTION === "1");
+  const reducedMotion = process.env.PROMPT_RECALL_REDUCED_MOTION === "1";
+  const rail = createRail(theme, reducedMotion);
   const livePrompts = createLivePromptTracker(tui);
   let adapter: TranscriptAdapter | undefined;
   let snapshot: TranscriptSnapshot | undefined;
@@ -125,7 +126,7 @@ function attach(tui: TUI, theme: Theme, enabled: boolean, onUnsupported: () => v
     if (adapter && !adapter.isMounted()) detach();
     if (!adapter && !attempted) {
       attempted = true;
-      adapter = mountTranscript(tui, queue, pointer, livePrompts);
+      adapter = mountTranscript(tui, queue, pointer, livePrompts, { reducedMotion });
       if (!adapter) onUnsupported();
     }
     if (!adapter) return;
@@ -209,5 +210,6 @@ function viewportChanged(a: TranscriptSnapshot | undefined, b: TranscriptSnapsho
   if (!a || !b) return a !== b;
   return a.view !== b.view || a.top !== b.top || a.following !== b.following || a.prompts !== b.prompts ||
     a.selectedPrompt !== b.selectedPrompt ||
+    a.jump?.startedAt !== b.jump?.startedAt || a.jump?.progress !== b.jump?.progress ||
     a.rect.x !== b.rect.x || a.rect.y !== b.rect.y || a.rect.width !== b.rect.width || a.rect.height !== b.rect.height;
 }
